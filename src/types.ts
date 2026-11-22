@@ -4,11 +4,12 @@ export interface Party {
   id: string;
   name: string;
   type: 'GARAGE' | 'FLEET' | 'INDIVIDUAL';
-  phone: string;
+  phone?: string;
   overdue: number;
   creditLimit: number;
-  location: string;
+  location?: string;
   isHighRisk?: boolean;
+  isJustInTime?: boolean;
 }
 
 export interface StockItem {
@@ -20,12 +21,14 @@ export interface StockItem {
   quantity: number;
   minThreshold: number;
   aliases: string[];
+  isJustInTime?: boolean;
 }
 
 export interface ExtractedReturnItem {
   rawAlias: string;
   quantity: number;
   resolvedSku?: string;
+  resolvedName?: string;
   unitPrice?: number;
   total?: number;
 }
@@ -37,8 +40,10 @@ export interface ExtractedSaleItem {
   hasCorrection?: boolean;
   correctionMarker?: string;
   resolvedSku?: string;
+  resolvedName?: string;
   unitPrice?: number;
   total?: number;
+  isJustInTime?: boolean;
 }
 
 export interface ExtractedPayment {
@@ -63,6 +68,25 @@ export interface StrictParsedCommand {
   payment?: ExtractedPayment;
   credit?: ExtractedCredit;
   confidence: number;
+  modelUsed: 'GROQ_LLAMA_3.3_70B' | 'SMART_LOCAL_HINGLISH';
+  isZeroValue?: boolean;
+  justInTimeParty?: {
+    name: string;
+    isNew: boolean;
+  };
+  justInTimeItem?: {
+    name: string;
+    price: number;
+    qty: number;
+    isNew: boolean;
+  };
+}
+
+export interface ItemizedCalculationLine {
+  label: string;
+  amount: number;
+  type: 'swap' | 'sale' | 'return' | 'cash' | 'net';
+  formattedString: string;
 }
 
 export interface MathBreakdown {
@@ -73,6 +97,7 @@ export interface MathBreakdown {
   grossPayable: number; // 400 + 720 = 1120
   cashPaid: number; // -500
   netUdhaar: number; // +620
+  itemizedLines: ItemizedCalculationLine[];
 }
 
 export interface TransactionRecord {
@@ -98,13 +123,13 @@ export interface TransactionRecord {
 
 export type VoiceState = 
   | 'IDLE'
-  | 'LISTENING'       // Foot pedal active / orb pulsing Cyan
-  | 'PARSING'         // LLM strict extraction
-  | 'DISAMBIGUATING_PARTY' // "Suresh Auto or Suresh Kumar?"
-  | 'DISAMBIGUATING_ITEM'  // "240 or 420 for Bosch filter?"
-  | 'AWAITING_APPROVAL'    // "Heads up, Suresh Auto has ₹14,200 overdue. Still approve ₹620?"
-  | 'COMMITTING'      // 600ms cascade
-  | 'REVIEW_PARKED';  // Parked to Needs Review drawer
+  | 'LISTENING'            // Foot pedal active / orb pulsing Cyan
+  | 'PARSING'              // LLM strict extraction (Groq / Smart Local)
+  | 'DISAMBIGUATING_PARTY'  // "Suresh Auto or Suresh Kumar?"
+  | 'DISAMBIGUATING_ITEM'   // "240 or 420 for Bosch filter?"
+  | 'AWAITING_APPROVAL'     // "Heads up, Suresh Auto has ₹14,200 overdue. Still approve ₹620?"
+  | 'COMMITTING'           // 600ms cascade
+  | 'REVIEW_PARKED';       // Parked to Needs Review drawer
 
 export interface PendingAmbiguity {
   type: 'PARTY' | 'ITEM' | 'CREDIT_WARNING';
@@ -119,6 +144,6 @@ export interface NeedsReviewItem {
   id: string;
   timestamp: string;
   rawTranscript: string;
-  reason: 'IGNORED_DISAMBIGUATION' | 'IGNORED_CREDIT_PUSHBACK' | 'UNRESOLVED_ALIAS';
+  reason: 'ZERO_VALUE_OR_UNRESOLVED' | 'IGNORED_DISAMBIGUATION' | 'IGNORED_CREDIT_PUSHBACK' | 'UNRESOLVED_ALIAS';
   partialData: any;
 }

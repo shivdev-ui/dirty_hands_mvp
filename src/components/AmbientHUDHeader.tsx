@@ -1,5 +1,5 @@
 import React from 'react';
-import { Volume2, VolumeX, AlertTriangle, Inbox, Footprints, Mic, Sparkles } from 'lucide-react';
+import { Volume2, VolumeX, AlertTriangle, Inbox, Footprints } from 'lucide-react';
 import { soundEngine } from '../utils/audioSynth';
 
 interface Props {
@@ -23,10 +23,9 @@ export const AmbientHUDHeader: React.FC<Props> = ({
   onOpenNeedsReview,
   isMuted,
   onToggleMute,
-  voiceStatus,
 }) => {
   return (
-    <header className="w-full bg-[#0E0E12] border-b border-white/[0.08] px-6 py-4 select-none">
+    <header className="w-full shrink-0 bg-[#0E0E12] border-b border-white/[0.08] px-6 py-3 select-none z-10">
       <div className="max-w-[1720px] mx-auto flex flex-col lg:flex-row items-center justify-between gap-4">
         
         {/* Brand & Market Identity */}
@@ -45,7 +44,7 @@ export const AmbientHUDHeader: React.FC<Props> = ({
                 </h1>
               </div>
               <p className="text-xs text-zinc-400 font-medium">
-                Tier-2/3 Spare Parts Counter HUD • Foot-Pedal / Hands-Free Voice
+                Tier-2/3 Spare Parts Counter HUD • Hands-Free Foot-Pedal
               </p>
             </div>
           </div>
@@ -64,12 +63,12 @@ export const AmbientHUDHeader: React.FC<Props> = ({
         </div>
 
         {/* 3-Foot Ambient Big Digits (36px - 48px Monospace) */}
-        <div className="flex items-stretch gap-3 sm:gap-6 w-full lg:w-auto justify-center">
+        <div className="flex items-stretch gap-4 sm:gap-6 w-full lg:w-auto justify-center">
           
           {/* Today's Cash Card */}
-          <div className="flex-1 lg:flex-initial bg-[#141417] border border-white/[0.08] rounded-2xl px-5 py-2.5 min-w-[190px] shadow-sm relative overflow-hidden group">
+          <div className="flex-1 lg:flex-initial bg-[#141417] border border-white/[0.08] rounded-2xl px-5 py-2 min-w-[200px] shadow-sm relative overflow-hidden group">
             <div className="absolute top-0 left-0 right-0 h-[2px] bg-emerald-500/80"></div>
-            <div className="flex items-center justify-between text-xs text-emerald-400 font-semibold uppercase tracking-wider mb-0.5">
+            <div className="flex items-center justify-between gap-3 text-xs text-emerald-400 font-semibold uppercase tracking-wider mb-0.5">
               <span>Today's Cash</span>
               <span className="w-2 h-2 rounded-full bg-emerald-500 group-hover:animate-ping"></span>
             </div>
@@ -78,12 +77,14 @@ export const AmbientHUDHeader: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Total Udhaar Card */}
-          <div className="flex-1 lg:flex-initial bg-[#141417] border border-white/[0.08] rounded-2xl px-5 py-2.5 min-w-[210px] shadow-sm relative overflow-hidden group">
+          {/* Total Udhaar Card (Bug Fix: Spaced separate badge so labels NEVER collide!) */}
+          <div className="flex-1 lg:flex-initial bg-[#141417] border border-white/[0.08] rounded-2xl px-5 py-2 min-w-[230px] shadow-sm relative overflow-hidden group">
             <div className="absolute top-0 left-0 right-0 h-[2px] bg-amber-500/80"></div>
-            <div className="flex items-center justify-between text-xs text-amber-400 font-semibold uppercase tracking-wider mb-0.5">
-              <span>Total Udhaar</span>
-              <span className="text-[10px] font-mono text-amber-500/80 font-normal">Active Khata</span>
+            <div className="flex items-center justify-between gap-4 text-xs text-amber-400 font-semibold uppercase tracking-wider mb-0.5">
+              <span className="whitespace-nowrap">Total Udhaar</span>
+              <span className="text-[10px] font-mono text-amber-400 font-medium px-2 py-0.5 rounded-full bg-amber-950/80 border border-amber-500/30 whitespace-nowrap">
+                Active Khata
+              </span>
             </div>
             <div className="text-3xl sm:text-4xl font-extrabold font-mono text-amber-400 tracking-tight font-tabular">
               ₹{totalUdhaar.toLocaleString('en-IN')}
@@ -91,16 +92,16 @@ export const AmbientHUDHeader: React.FC<Props> = ({
           </div>
 
           {/* Low Stock Alert Counter */}
-          <div className={`flex-1 lg:flex-initial bg-[#141417] border rounded-2xl px-5 py-2.5 min-w-[160px] shadow-sm relative overflow-hidden transition-all duration-300 ${
+          <div className={`flex-1 lg:flex-initial bg-[#141417] border rounded-2xl px-5 py-2 min-w-[170px] shadow-sm relative overflow-hidden transition-all duration-300 ${
             lowStockCount > 0 
-              ? 'border-red-500/40 shadow-[0_0_20px_rgba(239,68,68,0.15)]' 
+              ? 'border-red-500/50 shadow-[0_0_20px_rgba(239,68,68,0.2)]' 
               : 'border-white/[0.08]'
           }`}>
             <div className={`absolute top-0 left-0 right-0 h-[2px] ${lowStockCount > 0 ? 'bg-red-500 animate-pulse' : 'bg-zinc-700'}`}></div>
-            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider mb-0.5">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider mb-0.5">
               <span className={lowStockCount > 0 ? 'text-red-400' : 'text-zinc-400'}>Low Stock</span>
               {lowStockCount > 0 && (
-                <span className="px-1.5 py-0.2 text-[10px] font-mono rounded bg-red-500/20 text-red-300 font-bold animate-pulse">
+                <span className="px-1.5 py-0.2 text-[10px] font-mono rounded bg-red-500/20 text-red-300 font-bold animate-pulse whitespace-nowrap">
                   &lt;5 ALERT
                 </span>
               )}

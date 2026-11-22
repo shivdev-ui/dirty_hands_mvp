@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { TransactionRecord } from '../types';
-import { RotateCcw, ChevronDown, ChevronUp, FileCode, CheckCircle2, ArrowRightLeft, ArrowDownRight, ArrowUpRight } from 'lucide-react';
+import { RotateCcw, ChevronDown, ChevronUp, FileCode, ArrowRightLeft } from 'lucide-react';
 
 interface Props {
   transactions: TransactionRecord[];
@@ -22,27 +22,24 @@ export const LiveLedgerColumn: React.FC<Props> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-[#141417] border border-white/[0.08] rounded-2xl overflow-hidden shadow-sm">
+    <div className="flex-1 min-h-0 flex flex-col bg-[#141417] border border-white/[0.08] rounded-2xl overflow-hidden shadow-sm">
       
       {/* Column Header */}
-      <div className="px-5 py-4 border-b border-white/[0.08] bg-[#18181D]/60 flex items-center justify-between">
+      <div className="px-5 py-3.5 border-b border-white/[0.08] bg-[#18181D]/60 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5">
           <div className="w-2.5 h-2.5 rounded-full bg-cyan-400"></div>
           <h2 className="text-base font-bold text-white tracking-tight">
             Live Ledger & Swaps
           </h2>
-          <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-zinc-800 text-zinc-300">
-            {transactions.length} entries
-          </span>
         </div>
-        <span className="text-xs font-mono text-zinc-400">
-          Deterministic Audit Trail
+        <span className="px-2 py-0.5 rounded text-[11px] font-mono font-semibold bg-zinc-800 text-zinc-300">
+          {transactions.length} entries
         </span>
       </div>
 
       {/* 10-Second Say "Undo" Banner if active */}
       {canUndoId && (
-        <div className="bg-amber-950/70 border-b border-amber-500/40 p-3.5 flex items-center justify-between animate-in slide-in-from-top-2 duration-200">
+        <div className="bg-amber-950/80 border-b border-amber-500/40 p-3 flex items-center justify-between shrink-0 animate-in slide-in-from-top-2 duration-200">
           <div className="flex items-center gap-2.5">
             <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping"></span>
             <div>
@@ -50,7 +47,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                 10-Second Rollback Active
               </p>
               <p className="text-xs text-amber-300/80 font-mono">
-                Say <strong className="text-amber-100 font-bold underline">"Undo"</strong> or press button below
+                Say <strong className="text-amber-100 font-bold underline">"Undo"</strong> or press button
               </p>
             </div>
           </div>
@@ -71,7 +68,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
       )}
 
       {/* Ledger Feed */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
         {transactions.length === 0 ? (
           <div className="h-64 flex flex-col items-center justify-center text-center p-6 text-zinc-500 border border-dashed border-white/5 rounded-xl">
             <ArrowRightLeft className="w-10 h-10 mb-3 text-zinc-600 stroke-1" />
@@ -93,7 +90,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                   isUndone
                     ? 'bg-zinc-900/40 border-zinc-800 opacity-60'
                     : isLatest
-                    ? 'bg-[#18181D] border-cyan-500/30 shadow-[0_4px_20px_rgba(0,0,0,0.4)] animate-in fade-in slide-in-from-top-3 duration-500'
+                    ? 'bg-[#18181D] border-cyan-500/40 shadow-[0_4px_25px_rgba(0,0,0,0.5)] animate-in fade-in slide-in-from-top-3 duration-500'
                     : 'bg-[#161619] border-white/[0.06] hover:border-white/10'
                 }`}
               >
@@ -101,8 +98,8 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                 <div className="p-4">
                   <div className="flex items-start justify-between gap-3 mb-2">
                     <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-bold text-white tracking-tight">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-base font-bold text-white tracking-tight">
                           {tx.partyName}
                         </span>
                         {isUndone && (
@@ -120,12 +117,14 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                         <span>{tx.id}</span>
                         <span>•</span>
                         <span>{tx.timestamp}</span>
+                        <span>•</span>
+                        <span className="text-purple-300">{tx.parsedCommand.modelUsed}</span>
                       </div>
                     </div>
 
-                    <div className="text-right">
-                      <div className="text-sm font-bold font-mono text-amber-400 font-tabular">
-                        +{tx.math.netUdhaar > 0 ? `₹${tx.math.netUdhaar.toLocaleString('en-IN')}` : '₹0'} Udhaar
+                    <div className="text-right shrink-0">
+                      <div className="text-base font-bold font-mono text-amber-400 font-tabular">
+                        {tx.math.netUdhaar > 0 ? `+₹${tx.math.netUdhaar.toLocaleString('en-IN')} Udhaar` : '₹0 Udhaar'}
                       </div>
                       {tx.cashLogged > 0 && (
                         <div className="text-xs font-mono text-emerald-400 font-tabular">
@@ -135,75 +134,74 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* Explicit Deterministic Math Breakdown Display */}
-                  <div className="mt-3 p-3 rounded-lg bg-[#0E0E11] border border-white/[0.06] font-mono text-xs space-y-1.5">
-                    
-                    {/* Swap Delta row */}
-                    {tx.math.swapCharge > 0 && (
-                      <div className="flex items-center justify-between text-zinc-300">
-                        <span className="flex items-center gap-1.5 text-cyan-300">
-                          <ArrowRightLeft className="w-3.5 h-3.5" />
-                          Swap: 14" (₹1,800) → 16" (₹2,200)
-                        </span>
-                        <span className="font-bold text-cyan-300 font-tabular">
-                          +₹{tx.math.swapDelta}
-                        </span>
+                  {/* Explicit Itemized Calculation Lines Right on the Card */}
+                  <div className="mt-3 p-3 rounded-lg bg-[#0D0D10] border border-white/[0.08] font-mono text-xs space-y-1.5">
+                    {tx.math.itemizedLines && tx.math.itemizedLines.length > 0 ? (
+                      tx.math.itemizedLines.map((line, lIdx) => {
+                        if (line.type === 'net') {
+                          return (
+                            <div key={lIdx} className="pt-2 border-t border-white/[0.08] flex items-center justify-between font-bold">
+                              <span className="text-zinc-200">Total Calculation</span>
+                              <span className={`text-sm font-black font-tabular ${line.amount > 0 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                                {line.formattedString}
+                              </span>
+                            </div>
+                          );
+                        }
+                        if (line.type === 'cash') {
+                          return (
+                            <div key={lIdx} className="flex items-center justify-between text-emerald-400">
+                              <span>{line.label}</span>
+                              <span className="font-bold font-tabular">-₹{Math.abs(line.amount).toLocaleString('en-IN')}</span>
+                            </div>
+                          );
+                        }
+                        if (line.type === 'swap') {
+                          return (
+                            <div key={lIdx} className="flex items-center justify-between text-cyan-300">
+                              <span>{line.label}</span>
+                              <span className="font-bold font-tabular">+{line.amount >= 0 ? `₹${line.amount.toLocaleString('en-IN')}` : `-₹${Math.abs(line.amount).toLocaleString('en-IN')}`}</span>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={lIdx} className="flex items-center justify-between text-zinc-300">
+                            <span>{line.label}</span>
+                            <span className="font-bold font-tabular text-white">+₹{line.amount.toLocaleString('en-IN')}</span>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <div className="flex items-center justify-between font-bold text-amber-400">
+                        <span>Net Udhaar</span>
+                        <span className="font-tabular">+₹{tx.math.netUdhaar.toLocaleString('en-IN')}</span>
                       </div>
                     )}
-
-                    {/* Additional Items row */}
-                    {tx.math.additionalSalesTotal > 0 && (
-                      <div className="flex items-center justify-between text-zinc-300">
-                        <span className="text-blue-300">
-                          3 × Bosch Oil Filter @ ₹240
-                        </span>
-                        <span className="font-bold text-blue-300 font-tabular">
-                          +₹{tx.math.additionalSalesTotal}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Cash deduction row */}
-                    {tx.math.cashPaid > 0 && (
-                      <div className="flex items-center justify-between text-emerald-400">
-                        <span>Less Cash Received</span>
-                        <span className="font-bold font-tabular">
-                          -₹{tx.math.cashPaid}
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Final Net Credit calculation */}
-                    <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between font-bold">
-                      <span className="text-zinc-200">Net Added to Udhaar</span>
-                      <span className="text-amber-400 text-sm font-tabular">
-                        +₹{tx.math.netUdhaar}
-                      </span>
-                    </div>
-
                   </div>
 
                   {/* Stock impact tags */}
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {tx.stockChanges.map(sc => (
-                      <span
-                        key={sc.sku}
-                        className={`text-[11px] font-mono px-2 py-0.5 rounded border flex items-center gap-1 ${
-                          sc.change > 0
-                            ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
-                            : 'bg-zinc-800 border-white/10 text-zinc-300'
-                        }`}
-                      >
-                        <span>{sc.name}:</span>
-                        <span className="font-bold">
-                          {sc.change > 0 ? `+${sc.change}` : sc.change}
+                  {tx.stockChanges.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {tx.stockChanges.map(sc => (
+                        <span
+                          key={sc.sku}
+                          className={`text-[11px] font-mono px-2 py-0.5 rounded border flex items-center gap-1 ${
+                            sc.change > 0
+                              ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-300'
+                              : 'bg-zinc-800 border-white/10 text-zinc-300'
+                          }`}
+                        >
+                          <span>{sc.name}:</span>
+                          <span className="font-bold">
+                            {sc.change > 0 ? `+${sc.change}` : sc.change}
+                          </span>
+                          <span className="text-zinc-500 text-[10px]">
+                            (now {sc.newQty})
+                          </span>
                         </span>
-                        <span className="text-zinc-500 text-[10px]">
-                          (now {sc.newQty})
-                        </span>
-                      </span>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Expandable Wispr Flow Raw Transcript & Strict JSON Audit */}
                   <div className="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between">
@@ -212,7 +210,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                       className="text-xs font-mono text-zinc-400 hover:text-cyan-300 flex items-center gap-1 transition-colors"
                     >
                       <FileCode className="w-3.5 h-3.5" />
-                      <span>{isExpanded ? 'Hide Raw Audit Trail' : 'Expand Wispr Flow Transcript & JSON'}</span>
+                      <span>{isExpanded ? 'Hide Raw Audit' : 'Wispr Flow Transcript & JSON'}</span>
                       {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                     </button>
 
@@ -222,7 +220,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
                         className="text-xs font-mono text-amber-400 hover:text-amber-300 flex items-center gap-1 underline underline-offset-2"
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>Undo Transaction ({undoCountdown}s)</span>
+                        <span>Undo ({undoCountdown}s)</span>
                       </button>
                     )}
                   </div>
@@ -241,7 +239,7 @@ export const LiveLedgerColumn: React.FC<Props> = ({
 
                       <div>
                         <span className="text-zinc-500 uppercase text-[10px] block mb-1">
-                          Strict JSON Extractor Output (Zero Arithmetic):
+                          Strict JSON Extractor ({tx.parsedCommand.modelUsed}):
                         </span>
                         <pre className="p-2.5 rounded bg-black/80 border border-white/10 text-[11px] text-emerald-400 overflow-x-auto leading-tight">
                           {JSON.stringify(tx.parsedCommand, null, 2)}

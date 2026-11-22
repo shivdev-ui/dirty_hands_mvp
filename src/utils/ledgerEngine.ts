@@ -3,7 +3,8 @@ import {
   MathBreakdown,
   StockItem,
   Party,
-  TransactionRecord
+  TransactionRecord,
+  ItemizedCalculationLine,
 } from '../types';
 
 export function computeDeterministicMath(
@@ -13,6 +14,7 @@ export function computeDeterministicMath(
   let swapCredit = 0;
   let swapCharge = 0;
   let additionalSalesTotal = 0;
+  const itemizedLines: ItemizedCalculationLine[] = [];
 
   // 1. Calculate return credit
   for (const ret of command.returns) {
@@ -23,36 +25,99 @@ export function computeDeterministicMath(
   }
 
   // 2. Identify swapped item vs additional sales
-  // If there's a return and a corresponding replacement in the same family (e.g. 14" patta -> 16" patta)
   const isSwap = command.intents.includes('SWAP') || (command.returns.length > 0 && command.sales.length > 0);
 
   if (isSwap && command.sales.length > 0) {
-    // First sale item is treated as the swap replacement
+    // First sale item is treated as the replacement in swap
     const swappedSale = command.sales[0];
     const item = stockInventory.find(s => s.sku === swappedSale.resolvedSku);
     const unitPrice = swappedSale.unitPrice || item?.price || 0;
     swapCharge = swappedSale.resolvedQuantity * unitPrice;
+
+    const swapDeltaVal = swapCharge - swapCredit;
+    const returnName = command.returns[0]?.resolvedName || command.returns[0]?.rawAlias || 'Return';
+    const saleName = swappedSale.resolvedName || swappedSale.rawAlias || 'New Item';
+
+    itemizedLines.push({
+      label: `Swap ${returnName} → ${saleName}`,
+      amount: swapDeltaVal,
+      type: 'swap',
+      formattedString: `Swap ${returnName} (₹${swapCredit.toLocaleString('en-IN')}) → ${saleName} (₹${swapCharge.toLocaleString('en-IN')}): ${swapDeltaVal >= 0 ? '+' : ''}₹${swapDeltaVal.toLocaleString('en-IN')}`,
+    });
 
     // Remaining sales are additional items
     for (let i = 1; i < command.sales.length; i++) {
       const sale = command.sales[i];
       const sItem = stockInventory.find(s => s.sku === sale.resolvedSku);
       const sPrice = sale.unitPrice || sItem?.price || 0;
-      additionalSalesTotal += sale.resolvedQuantity * sPrice;
+      const sTotal = sale.resolvedQuantity * sPrice;
+      additionalSalesTotal += sTotal;
+
+      const itemName = sale.resolvedName || sale.rawAlias || sItem?.name || 'Item';
+      itemizedLines.push({
+        label: `${sale.resolvedQuantity} × ${itemName}`,
+        amount: sTotal,
+        type: 'sale',
+        formattedString: `${sale.resolvedQuantity} × ${itemName} (₹${sPrice.toLocaleString('en-IN')}): +₹${sTotal.toLocaleString('en-IN')}`,
+      });
     }
   } else {
-    // Regular sales without swap
+    // Direct returns without swap
+    for (const ret of command.returns) {
+      const item = stockInventory.find(s => s.sku === ret.resolvedSku);
+      const unitPrice = ret.unitPrice || item?.price || 0;
+      const total = ret.quantity * unitPrice;
+      const itemName = ret.resolvedName || ret.rawAlias || item?.name || 'Returned Part';
+
+      itemizedLines.push({
+        label: `Return: ${ret.quantity} × ${itemName}`,
+        amount: -total,
+        type: 'return',
+        formattedString: `Return ${ret.quantity} × ${itemName} (₹${unitPrice.toLocaleString('en-IN')}): -₹${total.toLocaleString('en-IN')}`,
+      });
+    }
+
+    // Regular sales without swap (e.g. "Shri Hari Ne ₹40 ki dibbi Lekar Gaya")
     for (const sale of command.sales) {
       const sItem = stockInventory.find(s => s.sku === sale.resolvedSku);
       const sPrice = sale.unitPrice || sItem?.price || 0;
-      additionalSalesTotal += sale.resolvedQuantity * sPrice;
+      const sTotal = sale.resolvedQuantity * sPrice;
+      additionalSalesTotal += sTotal;
+
+      const itemName = sale.resolvedName || sale.rawAlias || sItem?.name || 'Item';
+      itemizedLines.push({
+        label: `${sale.resolvedQuantity} × ${itemName}`,
+        amount: sTotal,
+        type: 'sale',
+        formattedString: `${sale.resolvedQuantity} × ${itemName} (₹${sPrice.toLocaleString('en-IN')}): +₹${sTotal.toLocaleString('en-IN')}`,
+      });
     }
   }
 
   const swapDelta = swapCharge - swapCredit;
-  const grossPayable = swapDelta + additionalSalesTotal;
+  const grossPayable = isSwap ? (swapDelta + additionalSalesTotal) : (additionalSalesTotal - swapCredit);
   const cashPaid = command.payment ? command.payment.amount : 0;
   const netUdhaar = grossPayable - cashPaid;
+
+  // Add cash line if cash was paid
+  if (cashPaid > 0) {
+    itemizedLines.push({
+      label: 'Cash Paid',
+      amount: -cashPaid,
+      type: 'cash',
+      formattedString: `Cash Paid: -₹${cashPaid.toLocaleString('en-IN')}`,
+    });
+  }
+
+  // Add net line
+  itemizedLines.push({
+    label: netUdhaar > 0 ? 'Net Udhaar' : 'Paid in Full',
+    amount: netUdhaar,
+    type: 'net',
+    formattedString: netUdhaar > 0 
+      ? `Net Udhaar: +₹${netUdhaar.toLocaleString('en-IN')}` 
+      : `Settled: ₹${grossPayable.toLocaleString('en-IN')}`,
+  });
 
   return {
     swapCredit,
@@ -62,6 +127,7 @@ export function computeDeterministicMath(
     grossPayable,
     cashPaid,
     netUdhaar,
+    itemizedLines,
   };
 }
 
@@ -78,7 +144,7 @@ export function createTransactionRecord(
     newQty: number;
   }[] = [];
 
-  // 1. Return adds to stock (+1)
+  // 1. Returns add to stock (+qty)
   for (const ret of command.returns) {
     const item = currentStock.find(s => s.sku === ret.resolvedSku);
     if (item) {
@@ -91,15 +157,15 @@ export function createTransactionRecord(
     }
   }
 
-  // 2. Sales deduct from stock (-1, -3)
+  // 2. Sales deduct from stock (-qty)
   for (const sale of command.sales) {
-    const item = currentStock.find(s => s.sku === sale.resolvedSku);
+    const item = currentStock.find(s => s.sku === sale.resolvedSku || s.name.toLowerCase() === sale.rawAlias.toLowerCase());
     if (item) {
       stockChanges.push({
         sku: item.sku,
         name: item.name,
         change: -sale.resolvedQuantity,
-        newQty: item.quantity - sale.resolvedQuantity,
+        newQty: Math.max(0, item.quantity - sale.resolvedQuantity),
       });
     }
   }
