@@ -67,6 +67,9 @@ export const INITIAL_STOCK: StockItem[] = [
       '14 inch jai patta',
       '14-inch patta',
       '14 inch patta',
+      '14-inch jay patta',
+      '14 inch jay patta',
+      'jay patta 14',
       'chhoti kamani',
       '14 patta',
       'patta 14',
@@ -86,6 +89,9 @@ export const INITIAL_STOCK: StockItem[] = [
       '16 inch jai patta',
       '16-inch patta',
       '16 inch patta',
+      '16-inch jay patta',
+      '16 inch jay patta',
+      'jay patta 16',
       'badi kamani',
       '16 patta',
       'patta 16',
@@ -94,8 +100,8 @@ export const INITIAL_STOCK: StockItem[] = [
   },
   {
     sku: 'BSH-OF-09',
-    name: 'Bosch Oil Filter',
-    hindiName: 'बॉश ऑयल फिल्टर',
+    name: 'Bosch Oil Filter (Standard)',
+    hindiName: 'बॉश ऑयल फिल्टर (स्टैंडर्ड ₹240)',
     category: 'Lubrication / Filters',
     price: 240,
     quantity: 6,
@@ -104,10 +110,36 @@ export const INITIAL_STOCK: StockItem[] = [
       'bosch oil filter',
       'bosch oil filters',
       'bosch filter',
+      'boss oil filter',
+      'bosh filter',
+      'bos filter',
+      'boss filter',
+      'standard filter',
+      '240 filter',
+      '240 wala',
       'oil filter',
       'tel filter',
-      'mobil filter',
       'filter'
+    ],
+  },
+  {
+    sku: 'BSH-OF-42',
+    name: 'Bosch Oil Filter (Heavy Duty)',
+    hindiName: 'बॉश हैवी ड्यूटी फिल्टर (₹420)',
+    category: 'Lubrication / Filters',
+    price: 420,
+    quantity: 8,
+    minThreshold: 5,
+    aliases: [
+      'bosch oil filter heavy duty',
+      'heavy duty filter',
+      'heavy duty oil filter',
+      '420 filter',
+      '420 wala',
+      'bada filter',
+      'heavy filter',
+      'boss heavy filter',
+      'bosh 420'
     ],
   },
   {
@@ -121,6 +153,8 @@ export const INITIAL_STOCK: StockItem[] = [
     aliases: [
       'dayco belt',
       'dayco belts',
+      'daiko belt',
+      'dico belt',
       'fan belt',
       'alternator belt',
       'belt',
@@ -133,7 +167,7 @@ export const INITIAL_STOCK: StockItem[] = [
     hindiName: 'टाटा 2518 क्लच प्लेट',
     category: 'Clutch & Transmission',
     price: 3800,
-    quantity: 4, // Starts below 5 -> Low Stock Alert
+    quantity: 4, // Starts below 5 -> Low Stock Alert pinned to top
     minThreshold: 5,
     aliases: [
       'tata 2518 clutch plate',
@@ -154,6 +188,8 @@ export const INITIAL_STOCK: StockItem[] = [
     aliases: [
       'castrol crb',
       'castrol 5l',
+      'kestrol',
+      'kasto',
       'engine oil 5l',
       'turbomax',
       'castrol oil',
@@ -177,22 +213,23 @@ export const TRADE_SLANG_DICTIONARY: Record<string, string> = {
   'jama': 'Cash received / credited',
   'rokad': 'Hard cash payment',
   'paid': 'Amount settled in cash/UPI',
+  'diya / de diya': 'Payment handed over in cash',
   'baki': 'Outstanding credit balance',
   'udhaar': 'Accounts receivable / On credit',
   'khata': 'Store ledger account',
   'likh lo': 'Write to credit balance',
 
-  // Self-corrections
+  // Self-corrections & Numbers
   'nahi wait': 'Mid-sentence speech correction',
   'arre nahi': 'Correction marker',
-  'sorry 3': 'Direct number correction',
-  'cut karo': 'Cancel previous phrase token',
+  'ek / do / teen / chaar / paanch': 'Hindi quantities 1, 2, 3, 4, 5',
+  'aadha': '0.5 quantity / small unit',
 
-  // Parts slang
-  'patta': 'JAI Leaf Spring (Truck Kamani)',
-  'kamani': 'Leaf Spring assembly',
+  // Phonetic Trade Slang
+  'patta / kamani / jay patta': 'JAI Leaf Spring (Truck suspension)',
+  'boss oil filter / bosh filter': 'Bosch Oil Filter',
   'tel filter': 'Oil filter',
-  'fan belt': 'Automotive transmission belt',
+  'daiko belt / dico belt': 'Dayco transmission belt',
 };
 
 export const DEMO_SCENARIOS = [
@@ -205,6 +242,22 @@ export const DEMO_SCENARIOS = [
     accent: 'Hinglish Fast Voice',
   },
   {
+    id: 'manoj-hindi-numbers',
+    title: 'Manoj (Hindi Numbers + Opener Strip)',
+    tag: 'Opener + Hindi Numbers',
+    description: 'Suna bhai aapane Manoj ne 16 inch Jay Patta ek aur do boss oil filter liya, 500 diya baki udhar',
+    spokenText: 'Suna bhai aapane Manoj ne 16 inch Jay Patta ek aur do boss oil filter liya, 500 diya baki udhar.',
+    accent: 'Conversational Hinglish',
+  },
+  {
+    id: 'shri-hari-jit',
+    title: 'Shri Hari (₹40 Dibbi JIT Party/Item)',
+    tag: 'Unseen JIT Flow',
+    description: 'Shri Hari Ne ₹40 ki dibbi Lekar Gaya Udhar per',
+    spokenText: 'Shri Hari Ne ₹40 ki dibbi Lekar Gaya Udhar per',
+    accent: 'Tier-2 Market Slang',
+  },
+  {
     id: 'quick-cash',
     title: 'Quick Cash Sale (Ramesh Motors)',
     tag: 'Instant Cash Flow',
@@ -213,27 +266,19 @@ export const DEMO_SCENARIOS = [
     accent: 'High Speed Trade Slang',
   },
   {
-    id: 'ambiguous-party',
-    title: 'Identity Disambiguation Trigger',
-    tag: 'Two Sureshes',
-    description: 'Suresh took 2 Dayco belts on udhaar -> triggers "Suresh Auto or Suresh Kumar?"',
-    spokenText: 'Suresh took 2 Dayco belts on credit, jama zero baki udhaar.',
-    accent: 'Prompt Disambiguation Test',
-  },
-  {
     id: 'ambiguous-item',
-    title: 'Ambiguous Part Query',
+    title: 'Part Clarification (240 vs 420)',
     tag: 'Clarification Trigger',
-    description: 'Gupta Ji wants 4 filters -> System asks: "240 or 420 for Bosch filter?"',
+    description: 'Gupta Ji Transport wants 4 filters, paid 500 cash, baki udhaar -> asks 240 or 420',
     spokenText: 'Gupta Ji Transport wants 4 filters, paid 500 cash, baki udhaar.',
     accent: 'Part Disambiguation Test',
   },
   {
-    id: 'misfit-return',
-    title: 'Heavy Truck Misfit Return',
-    tag: 'High Value Return',
-    description: 'Sharma Garage returned Tata 2518 clutch plate fit nahi hua, swap with 2 Dayco belts',
-    spokenText: 'Sharma Garage returned Tata 2518 clutch plate fit nahi hua, swap with 2 Dayco belts, baki khate mein credit kar do.',
-    accent: 'Return & Credit Flow',
+    id: 'ambiguous-party',
+    title: 'Identity Disambiguation (Two Sureshes)',
+    tag: 'Party Disambiguation',
+    description: 'Suresh took 2 Dayco belts on credit, jama zero baki udhaar -> asks Suresh Auto or Suresh Kumar',
+    spokenText: 'Suresh took 2 Dayco belts on credit, jama zero baki udhaar.',
+    accent: 'Identity Disambiguation',
   },
 ];

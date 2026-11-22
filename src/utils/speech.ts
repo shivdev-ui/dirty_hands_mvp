@@ -4,6 +4,7 @@ export class SpeechHandler {
   private synth: SpeechSynthesis | null = null;
   private recognition: any = null;
   private isListening: boolean = false;
+  private isSpeaking: boolean = false;
   private silenceTimer: any = null;
   private currentTranscript: string = '';
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
@@ -19,7 +20,7 @@ export class SpeechHandler {
         this.recognition = new SpeechRecognition();
         this.recognition.continuous = true;
         this.recognition.interimResults = true;
-        this.recognition.lang = 'en-IN'; // Indian English default, handles Hinglish smoothly
+        this.recognition.lang = 'en-IN'; // Indian English default, handles code-mixed Hinglish cleanly
 
         this.recognition.onresult = (event: any) => {
           let interimTranscript = '';
@@ -53,28 +54,30 @@ export class SpeechHandler {
         };
 
         this.recognition.onerror = (event: any) => {
-          console.warn('Speech recognition event:', event.error);
+          console.warn('Speech recognition status/error:', event.error);
         };
       }
     }
   }
 
   // Spoken reply: crisp under 10 words, Indian English preferred
+  // Inside utterance.onend (with a 150ms safety buffer + fallback timeout if TTS fails)
   public speak(text: string, onEnd?: () => void) {
     if (!this.synth) {
-      if (onEnd) setTimeout(onEnd, 1500);
+      if (onEnd) setTimeout(onEnd, 600);
       return;
     }
 
     // Cancel any previous speech
     this.synth.cancel();
+    this.isSpeaking = true;
 
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.05; // Slightly fast for busy counter pace
+    utterance.rate = 1.05; // Slightly fast for busy auto parts counter pace
     utterance.pitch = 1.0;
 
     const voices = this.synth.getVoices();
-    // Prefer Indian English voice
+    // Prefer Indian English voice (en-IN, hi-IN, Rishi, Veena, etc.)
     const indianVoice = voices.find(v => 
       v.lang === 'en-IN' || 
       v.name.includes('India') || 
@@ -86,18 +89,35 @@ export class SpeechHandler {
       utterance.voice = indianVoice;
     }
 
-    if (onEnd) {
-      utterance.onend = onEnd;
-      utterance.onerror = () => onEnd();
-    }
+    let hasEnded = false;
+    const triggerEnd = () => {
+      if (hasEnded) return;
+      hasEnded = true;
+      this.isSpeaking = false;
+      // 150ms safety buffer so microphone doesn't pick up speaker echo
+      setTimeout(() => {
+        if (onEnd) onEnd();
+      }, 150);
+    };
+
+    utterance.onend = triggerEnd;
+    utterance.onerror = triggerEnd;
+
+    // Safety fallback timeout: if browser speech synthesis hangs, continue after 3.2s
+    const fallbackTimeout = setTimeout(triggerEnd, 3500);
 
     this.synth.speak(utterance);
   }
 
   public cancelSpeech() {
+    this.isSpeaking = false;
     if (this.synth) {
       this.synth.cancel();
     }
+  }
+
+  public getIsSpeaking(): boolean {
+    return this.isSpeaking;
   }
 
   public startListening(

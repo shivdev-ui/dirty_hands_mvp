@@ -22,7 +22,6 @@ import { AudioOrb } from './components/AudioOrb';
 import { DisambiguationModal } from './components/DisambiguationModal';
 import { CreditWarningBanner } from './components/CreditWarningBanner';
 import { NeedsReviewDrawer } from './components/NeedsReviewDrawer';
-import { ScenarioSimulator } from './components/ScenarioSimulator';
 
 export const App: React.FC = () => {
   // State: Data Models
@@ -39,8 +38,11 @@ export const App: React.FC = () => {
   const [interimTranscript, setInterimTranscript] = useState<string>('');
   const [silenceProgress, setSilenceProgress] = useState<number>(0);
   const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [isNoiseSimulated, setIsNoiseSimulated] = useState<boolean>(false);
   const [isReviewDrawerOpen, setIsReviewDrawerOpen] = useState<boolean>(false);
+
+  // State: Clarification TTS Synchronization (Bug 1 Fix)
+  const [isTTSPlaying, setIsTTSPlaying] = useState<boolean>(false);
+  const [isClarificationListening, setIsClarificationListening] = useState<boolean>(false);
 
   // State: Ambiguity & Approval
   const [pendingAmbiguity, setPendingAmbiguity] = useState<PendingAmbiguity | null>(null);
@@ -80,9 +82,15 @@ export const App: React.FC = () => {
     setInterimTranscript('');
     setSilenceProgress(0);
 
-    // Start Web Speech API recognition fallback
+    // Start Web Speech API recognition
     speechHandler.startListening(
       (text, isFinal) => {
+        // Spoken Undo check while 10s undo banner is active
+        if (canUndoId && (text.toLowerCase().includes('undo') || text.toLowerCase().includes('wapas'))) {
+          handleUndo(canUndoId);
+          return;
+        }
+
         if (isFinal) {
           setCurrentTranscript(text);
           setInterimTranscript('');
@@ -94,7 +102,7 @@ export const App: React.FC = () => {
         handleProcessSpeech(finalText);
       }
     );
-  }, [isFootPedalPressed]);
+  }, [isFootPedalPressed, canUndoId]);
 
   // Handle Foot Pedal Up (Release)
   const handlePedalUp = useCallback(() => {
@@ -102,9 +110,14 @@ export const App: React.FC = () => {
     setIsFootPedalPressed(false);
     soundEngine.playFootPedal(false);
 
-    // Stop listening & capture captured text
     const text = speechHandler.stopListening();
     const fullText = (currentTranscript || text || interimTranscript).trim();
+
+    // Check for spoken undo on release
+    if (canUndoId && (fullText.toLowerCase().includes('undo') || fullText.toLowerCase().includes('wapas'))) {
+      handleUndo(canUndoId);
+      return;
+    }
 
     if (fullText) {
       handleProcessSpeech(fullText);
@@ -113,9 +126,9 @@ export const App: React.FC = () => {
         setVoiceState('IDLE');
       }, 500);
     }
-  }, [isFootPedalPressed, currentTranscript, interimTranscript]);
+  }, [isFootPedalPressed, currentTranscript, interimTranscript, canUndoId]);
 
-  // Keyboard Shortcuts (Hold Space for Foot Pedal, Z for Undo)
+  // Keyboard Shortcuts (Space for Foot Pedal, Z for Undo, 1/2 for options)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -155,15 +168,25 @@ export const App: React.FC = () => {
     };
   }, [isFootPedalPressed, handlePedalDown, handlePedalUp, canUndoId, pendingAmbiguity]);
 
-  // Main Speech Processor (Groq API LLaMA 3.3 70B / Smart Local Hinglish + Zero-Rupee Guard)
+  // Main Speech Processor
   const handleProcessSpeech = async (spokenText: string) => {
+    // Reset pedal cleanly so it is never stuck
+    setIsFootPedalPressed(false);
+    soundEngine.playFootPedal(false);
+
+    // Spoken Undo check
+    if (canUndoId && (spokenText.toLowerCase().includes('undo') || spokenText.toLowerCase().includes('wapas'))) {
+      handleUndo(canUndoId);
+      return;
+    }
+
     setVoiceState('PARSING');
     setCurrentTranscript(spokenText);
 
-    // 1. Strict JSON Extraction (Zero arithmetic, Groq LLM or Smart Local)
+    // 1. Strict JSON Extraction (Zero arithmetic, Groq LLM primary + Upgraded Local Hinglish)
     const parsed = await extractStructuredCommand(spokenText, stock, parties);
 
-    // CRITICAL FIX 1: NEVER allow a ₹0 transaction or unrecognized command to commit to Live Ledger!
+    // Never allow a ₹0 transaction to commit to Live Ledger
     if (parsed.isZeroValue) {
       soundEngine.playWarningPing();
       setVoiceState('IDLE');
@@ -211,7 +234,7 @@ export const App: React.FC = () => {
       const newStockItem: StockItem = {
         sku: newSku,
         name: newItemName,
-        category: 'Counter Consumables',
+        category: 'Counter General / Consumables',
         price: parsed.justInTimeItem.price,
         quantity: 15,
         minThreshold: 5,
@@ -219,7 +242,6 @@ export const App: React.FC = () => {
         isJustInTime: true,
       };
 
-      // Map sale item to this new SKU
       parsed.sales.forEach(s => {
         if (s.rawAlias.toLowerCase().includes(newItemName.toLowerCase()) || s.isJustInTime) {
           s.resolvedSku = newSku;
@@ -231,38 +253,70 @@ export const App: React.FC = () => {
       setStock(activeStock);
     }
 
-    // 4. Check for Ambiguous Item first (e.g. "4 filters" without brand)
+    // 4. Ambiguous Item Check: "240 or 420 for Bosch filter?"
     const hasAmbiguousItem = parsed.sales.some(s => s.rawAlias.includes('unspecified') || (!s.resolvedSku && !s.isJustInTime));
     if (hasAmbiguousItem) {
       setVoiceState('DISAMBIGUATING_ITEM');
       const question = '240 or 420 for Bosch filter?';
-      speechHandler.speak(question);
 
-      setPendingAmbiguity({
+      // Bug 1 Fix: Stop dictation -> speak TTS prompt -> inside onend (+150ms buffer) start listening & ONLY THEN start countdown!
+      speechHandler.stopListening();
+      setIsTTSPlaying(true);
+      setIsClarificationListening(false);
+
+      const ambiguityData: PendingAmbiguity = {
         type: 'ITEM',
         question,
         options: [
-          { label: 'Bosch Filter ₹240', value: 'BSH-OF-09', detail: 'Compact / Standard Truck SKU' },
-          { label: 'Heavy Duty Filter ₹420', value: 'BSH-OF-42', detail: 'Multi-axle Heavy Commercial' },
+          { label: 'Bosch Oil Filter (Standard) ₹240', value: 'BSH-OF-09', detail: 'Compact / Standard Truck SKU' },
+          { label: 'Bosch Oil Filter (Heavy Duty) ₹420', value: 'BSH-OF-42', detail: 'Multi-axle Heavy Commercial SKU' },
         ],
         contextData: { parsed, spokenText, activeStock, activeParties },
         timeoutSeconds: 5,
         secondsRemaining: 5,
+      };
+      setPendingAmbiguity(ambiguityData);
+
+      speechHandler.speak(question, () => {
+        setIsTTSPlaying(false);
+        setIsClarificationListening(true);
+
+        // Open live microphone listening for clarification response
+        speechHandler.startListening(
+          (reply) => {
+            const low = reply.toLowerCase();
+            if (low.includes('240') || low.includes('standard') || low.includes('chhoti') || low.includes('first') || low.includes('ek')) {
+              handleDisambiguate('BSH-OF-09');
+            } else if (low.includes('420') || low.includes('heavy') || low.includes('badi') || low.includes('second') || low.includes('do')) {
+              handleDisambiguate('BSH-OF-42');
+            }
+          },
+          (finalReply) => {
+            const low = finalReply.toLowerCase();
+            if (low.includes('240') || low.includes('standard')) handleDisambiguate('BSH-OF-09');
+            else if (low.includes('420') || low.includes('heavy')) handleDisambiguate('BSH-OF-42');
+          }
+        );
+
+        // ONLY THEN start the 5-second listening countdown!
+        startAmbiguityCountdown({ parsed, spokenText });
       });
-      startAmbiguityCountdown({ parsed, spokenText });
       return;
     }
 
-    // 5. Identity Disambiguation: Check Customer
+    // 5. Identity Disambiguation Check: "Suresh Auto or Suresh Kumar?"
     const query = parsed.customerQuery.toLowerCase();
     if (query.includes('suresh')) {
       const matches = activeParties.filter(p => p.name.toLowerCase().includes('suresh'));
       if (matches.length > 1) {
         setVoiceState('DISAMBIGUATING_PARTY');
         const question = 'Suresh Auto or Suresh Kumar?';
-        speechHandler.speak(question);
 
-        setPendingAmbiguity({
+        speechHandler.stopListening();
+        setIsTTSPlaying(true);
+        setIsClarificationListening(false);
+
+        const ambiguityData: PendingAmbiguity = {
           type: 'PARTY',
           question,
           options: [
@@ -280,14 +334,36 @@ export const App: React.FC = () => {
           contextData: { parsed, spokenText, activeStock, activeParties },
           timeoutSeconds: 5,
           secondsRemaining: 5,
-        });
+        };
+        setPendingAmbiguity(ambiguityData);
 
-        startAmbiguityCountdown({ parsed, spokenText });
+        speechHandler.speak(question, () => {
+          setIsTTSPlaying(false);
+          setIsClarificationListening(true);
+
+          speechHandler.startListening(
+            (reply) => {
+              const low = reply.toLowerCase();
+              if (low.includes('auto') || low.includes('suresh auto') || low.includes('first') || low.includes('ek')) {
+                handleDisambiguate('pty-suresh-auto');
+              } else if (low.includes('kumar') || low.includes('suresh kumar') || low.includes('second') || low.includes('do')) {
+                handleDisambiguate('pty-suresh-kumar');
+              }
+            },
+            (finalReply) => {
+              const low = finalReply.toLowerCase();
+              if (low.includes('auto')) handleDisambiguate('pty-suresh-auto');
+              else if (low.includes('kumar')) handleDisambiguate('pty-suresh-kumar');
+            }
+          );
+
+          startAmbiguityCountdown({ parsed, spokenText });
+        });
         return;
       }
     }
 
-    // If not already matched by JIT creation, find in active parties
+    // Direct party match
     if (!matchedParty) {
       matchedParty = activeParties.find(p => p.name.toLowerCase().includes(query)) || activeParties[0];
     }
@@ -312,11 +388,14 @@ export const App: React.FC = () => {
     }, 1000);
   };
 
-  // Zero-Interruption Fallback: Park to Needs Review Drawer
   const handleAmbiguityTimeout = (contextData: any) => {
-    soundEngine.playFootPedal(false);
+    speechHandler.stopListening();
+    setIsTTSPlaying(false);
+    setIsClarificationListening(false);
     setPendingAmbiguity(null);
     setVoiceState('IDLE');
+    setIsFootPedalPressed(false);
+    soundEngine.playFootPedal(false);
 
     const newItem: NeedsReviewItem = {
       id: `REV-${Date.now().toString(36).toUpperCase()}`,
@@ -329,9 +408,11 @@ export const App: React.FC = () => {
     setNeedsReviewItems(prev => [newItem, ...prev]);
   };
 
-  // Resolve Ambiguity Option (User says or clicks option)
   const handleDisambiguate = (selectedId: string) => {
     if (ambiguityTimerRef.current) clearInterval(ambiguityTimerRef.current);
+    speechHandler.stopListening();
+    setIsTTSPlaying(false);
+    setIsClarificationListening(false);
 
     if (pendingAmbiguity?.type === 'PARTY') {
       const party = parties.find(p => p.id === selectedId);
@@ -348,12 +429,19 @@ export const App: React.FC = () => {
       const currentPartiesRef = pendingAmbiguity.contextData.activeParties || parties;
       setPendingAmbiguity(null);
 
+      // Requirement 3: Ensure selected SKU matches Inventory column accurately!
       parsed.sales.forEach((s: any) => {
         if (!s.resolvedSku) {
           s.resolvedSku = selectedId;
-          s.resolvedName = selectedId === 'BSH-OF-09' ? 'Bosch Oil Filter' : 'Heavy Duty Filter';
-          s.unitPrice = 240;
-          s.total = s.resolvedQuantity * 240;
+          if (selectedId === 'BSH-OF-42') {
+            s.resolvedName = 'Bosch Oil Filter (Heavy Duty)';
+            s.unitPrice = 420;
+            s.total = s.resolvedQuantity * 420;
+          } else {
+            s.resolvedName = 'Bosch Oil Filter (Standard)';
+            s.unitPrice = 240;
+            s.total = s.resolvedQuantity * 240;
+          }
         }
       });
 
@@ -366,10 +454,11 @@ export const App: React.FC = () => {
   const proceedWithPartyAndMath = (party: Party, parsed: StrictParsedCommand, currentStockList: StockItem[]) => {
     const math = computeDeterministicMath(parsed, currentStockList);
 
-    // CRITICAL: Double check zero-rupee bug
     if (math.grossPayable === 0 && math.cashPaid === 0 && parsed.returns.length === 0 && parsed.sales.length === 0) {
       soundEngine.playWarningPing();
       setVoiceState('IDLE');
+      setIsFootPedalPressed(false);
+      soundEngine.playFootPedal(false);
       const zeroReviewItem: NeedsReviewItem = {
         id: `REV-${Date.now().toString(36).toUpperCase()}`,
         timestamp: new Date().toLocaleTimeString('en-IN'),
@@ -383,15 +472,40 @@ export const App: React.FC = () => {
 
     setHighlightedPartyId(party.id);
 
-    // Credit Pushback: if party has > ₹10,000 overdue and net credit is being requested
+    // Overdue Credit Pushback
     if (party.overdue > 10000 && math.netUdhaar > 0) {
       setVoiceState('AWAITING_APPROVAL');
       setPendingCreditApproval({ party, command: parsed, math });
 
       const promptMsg = `Heads up, ${party.name} has ₹${party.overdue.toLocaleString('en-IN')} overdue. Still approve ₹${math.netUdhaar}?`;
-      speechHandler.speak(promptMsg);
 
-      startCreditApprovalCountdown({ party, command: parsed, math, stockList: currentStockList });
+      // Bug 1 Fix: Stop dictation -> speak TTS prompt -> inside onend (+150ms buffer) start listening & countdown
+      speechHandler.stopListening();
+      setIsTTSPlaying(true);
+      setIsClarificationListening(false);
+
+      speechHandler.speak(promptMsg, () => {
+        setIsTTSPlaying(false);
+        setIsClarificationListening(true);
+
+        speechHandler.startListening(
+          (reply) => {
+            const low = reply.toLowerCase();
+            if (low.includes('approve') || low.includes('haan') || low.includes('yes') || low.includes('theek')) {
+              handleApproveCredit();
+            } else if (low.includes('cancel') || low.includes('nahi') || low.includes('mat') || low.includes('no')) {
+              handleRejectCredit();
+            }
+          },
+          (finalReply) => {
+            const low = finalReply.toLowerCase();
+            if (low.includes('approve') || low.includes('haan')) handleApproveCredit();
+            else if (low.includes('cancel') || low.includes('nahi')) handleRejectCredit();
+          }
+        );
+
+        startCreditApprovalCountdown({ party, command: parsed, math, stockList: currentStockList });
+      });
     } else {
       commitTransaction(party, parsed, math, currentStockList);
     }
@@ -414,8 +528,13 @@ export const App: React.FC = () => {
   };
 
   const handleCreditTimeout = (approvalData: any) => {
+    speechHandler.stopListening();
+    setIsTTSPlaying(false);
+    setIsClarificationListening(false);
     setPendingCreditApproval(null);
     setVoiceState('IDLE');
+    setIsFootPedalPressed(false);
+    soundEngine.playFootPedal(false);
 
     const newItem: NeedsReviewItem = {
       id: `REV-${Date.now().toString(36).toUpperCase()}`,
@@ -435,6 +554,10 @@ export const App: React.FC = () => {
 
   const handleApproveCredit = () => {
     if (creditTimerRef.current) clearInterval(creditTimerRef.current);
+    speechHandler.stopListening();
+    setIsTTSPlaying(false);
+    setIsClarificationListening(false);
+
     if (pendingCreditApproval) {
       const { party, command, math } = pendingCreditApproval;
       setPendingCreditApproval(null);
@@ -444,8 +567,12 @@ export const App: React.FC = () => {
 
   const handleRejectCredit = () => {
     if (creditTimerRef.current) clearInterval(creditTimerRef.current);
+    speechHandler.stopListening();
+    setIsTTSPlaying(false);
+    setIsClarificationListening(false);
     setPendingCreditApproval(null);
     setVoiceState('IDLE');
+    setIsFootPedalPressed(false);
     soundEngine.playFootPedal(false);
   };
 
@@ -457,6 +584,11 @@ export const App: React.FC = () => {
     currentStockList: StockItem[]
   ) => {
     setVoiceState('COMMITTING');
+
+    // Requirement: Cleanly reset the pedal state back to PEDAL READY [SPACE]
+    setIsFootPedalPressed(false);
+    soundEngine.playFootPedal(false);
+    speechHandler.stopListening();
 
     const newTx = createTransactionRecord(party, command, math, currentStockList);
     soundEngine.playCommitChime();
@@ -491,7 +623,7 @@ export const App: React.FC = () => {
       });
     });
 
-    // 3. Update drawer cash
+    // 3. Update drawer cash immediately
     if (math.cashPaid > 0) {
       setTodayCash(prev => prev + math.cashPaid);
     }
@@ -533,6 +665,10 @@ export const App: React.FC = () => {
     if (!txToUndo || txToUndo.status === 'UNDONE') return;
 
     soundEngine.playUndo();
+
+    // Clean reset pedal state
+    setIsFootPedalPressed(false);
+    soundEngine.playFootPedal(false);
 
     // 1. Rollback stock
     setStock(prevStock => {
@@ -617,7 +753,6 @@ export const App: React.FC = () => {
   };
 
   return (
-    // FIX ISSUE 2: Clean full-viewport flexbox (h-screen overflow-hidden)
     <div className="h-screen w-screen overflow-hidden bg-[#09090B] text-zinc-100 flex flex-col font-sans select-none relative">
       
       {/* 1. Fixed Top KPI Bar */}
@@ -637,7 +772,7 @@ export const App: React.FC = () => {
         voiceStatus={voiceState}
       />
 
-      {/* 2. Middle 3 Independently Scrollable Columns with Zero Collision */}
+      {/* 2. Middle 3 Independently Scrollable Columns with Zero Layout Collision */}
       <main className="flex-1 min-h-0 w-full max-w-[1720px] mx-auto px-6 py-3 flex flex-col overflow-hidden">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 h-full min-h-0 overflow-hidden">
           
@@ -686,6 +821,11 @@ export const App: React.FC = () => {
             'Arre, Suresh returned the 14-inch JAI patta, swap with 16-inch, add 2 Bosch oil filters—nahi wait, 3—he paid 500 cash, put the rest on udhaar.'
           );
         }}
+        onTriggerManojDemo={() => {
+          handleRunScenario(
+            'Suna bhai aapane Manoj ne 16 inch Jay Patta ek aur do boss oil filter liya, 500 diya baki udhar.'
+          );
+        }}
         onTriggerShriHariDemo={() => {
           handleRunScenario(
             'Shri Hari Ne ₹40 ki dibbi Lekar Gaya Udhar per'
@@ -694,7 +834,7 @@ export const App: React.FC = () => {
         silenceProgress={silenceProgress}
       />
 
-      {/* 5-Second Identity / Item Disambiguation Modal */}
+      {/* 5-Second Identity / Item Disambiguation Modal (TTS Synced + Live Pulsing Mic) */}
       <DisambiguationModal
         ambiguity={pendingAmbiguity}
         onSelectOption={handleDisambiguate}
@@ -703,15 +843,19 @@ export const App: React.FC = () => {
           handleAmbiguityTimeout(pendingAmbiguity?.contextData);
         }}
         secondsRemaining={ambiguityCountdown}
+        isListeningActive={isClarificationListening}
+        isTTSPlaying={isTTSPlaying}
       />
 
-      {/* Non-Blocking Full-Screen Amber Edge Glow & Credit Pushback Banner */}
+      {/* Non-Blocking Full-Screen Amber Edge Glow & Credit Pushback Banner (TTS Synced + Live Pulsing Mic) */}
       {pendingCreditApproval && (
         <CreditWarningBanner
           partyName={pendingCreditApproval.party.name}
           overdueAmount={pendingCreditApproval.party.overdue}
           creditAmount={pendingCreditApproval.math.netUdhaar}
           secondsRemaining={creditCountdown}
+          isListeningActive={isClarificationListening}
+          isTTSPlaying={isTTSPlaying}
           onApprove={handleApproveCredit}
           onReject={handleRejectCredit}
         />

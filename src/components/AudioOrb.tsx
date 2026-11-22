@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { VoiceState } from '../types';
-import { Footprints, Sparkles, Key } from 'lucide-react';
-import { generateVisualTokens, VisualToken, getGroqApiKey, setGroqApiKey } from '../utils/nlpParser';
+import { Footprints, Sparkles, Key, Radio } from 'lucide-react';
+import { generateVisualTokens, extractLiveEntities, getGroqApiKey, setGroqApiKey } from '../utils/nlpParser';
 
 interface Props {
   voiceState: VoiceState;
@@ -11,6 +11,7 @@ interface Props {
   currentTranscript: string;
   interimTranscript: string;
   onTriggerSpecDemo: () => void;
+  onTriggerManojDemo: () => void;
   onTriggerShriHariDemo: () => void;
   silenceProgress: number;
 }
@@ -23,6 +24,7 @@ export const AudioOrb: React.FC<Props> = ({
   currentTranscript,
   interimTranscript,
   onTriggerSpecDemo,
+  onTriggerManojDemo,
   onTriggerShriHariDemo,
   silenceProgress,
 }) => {
@@ -112,9 +114,8 @@ export const AudioOrb: React.FC<Props> = ({
         for (let i = 0; i < freqData.length; i++) {
           sum += freqData[i];
         }
-        volume = sum / (freqData.length * 255); // 0 to 1
+        volume = sum / (freqData.length * 255);
       } else if (voiceState === 'LISTENING') {
-        // Procedural speech-like volume modulation when microphone is simulated
         volume = 0.35 + 0.35 * Math.sin(phase * 3.5) * Math.cos(phase * 1.8);
       }
 
@@ -127,7 +128,7 @@ export const AudioOrb: React.FC<Props> = ({
         coreColor = '#06B6D4'; // Vibrant Cyan
         auraColor = 'rgba(6, 182, 212, ';
         ringColor = 'rgba(34, 211, 238, ';
-      } else if (voiceState === 'DISAMBIGUATING_PARTY' || voiceState === 'AWAITING_APPROVAL') {
+      } else if (voiceState === 'DISAMBIGUATING_PARTY' || voiceState === 'DISAMBIGUATING_ITEM' || voiceState === 'AWAITING_APPROVAL') {
         coreColor = '#F59E0B'; // Warm Amber Breathing
         auraColor = 'rgba(245, 158, 11, ';
         ringColor = 'rgba(251, 191, 36, ';
@@ -190,7 +191,7 @@ export const AudioOrb: React.FC<Props> = ({
         coreGrad.addColorStop(0, '#E0F2FE');
         coreGrad.addColorStop(0.3, '#38BDF8');
         coreGrad.addColorStop(1, '#0284C7');
-      } else if (voiceState === 'DISAMBIGUATING_PARTY' || voiceState === 'AWAITING_APPROVAL') {
+      } else if (voiceState === 'DISAMBIGUATING_PARTY' || voiceState === 'DISAMBIGUATING_ITEM' || voiceState === 'AWAITING_APPROVAL') {
         coreGrad.addColorStop(0, '#FEF3C7');
         coreGrad.addColorStop(0.3, '#F59E0B');
         coreGrad.addColorStop(1, '#B45309');
@@ -224,14 +225,15 @@ export const AudioOrb: React.FC<Props> = ({
 
   const activeText = currentTranscript || interimTranscript;
   const visualTokens = generateVisualTokens(activeText);
+  const liveEntities = extractLiveEntities(activeText);
   const hasGroq = Boolean(getGroqApiKey());
 
   return (
-    <div className="w-full shrink-0 border-t border-white/[0.08] bg-[#0C0C10]/95 backdrop-blur-xl px-6 py-3 select-none flex flex-col items-center z-20">
+    <div className="w-full shrink-0 border-t border-white/[0.08] bg-[#0C0C10]/95 backdrop-blur-xl px-6 py-2.5 select-none flex flex-col items-center z-20">
       
       {/* Floating Command Pill: Docked neatly above the controls, never covering the column cards! */}
       {activeText && (
-        <div className="w-full max-w-4xl mx-auto mb-3 animate-in fade-in slide-in-from-bottom-2 duration-200">
+        <div className="w-full max-w-4xl mx-auto mb-2 animate-in fade-in slide-in-from-bottom-2 duration-200">
           <div className="bg-[#141418] border border-cyan-500/30 rounded-xl p-3 shadow-2xl relative overflow-hidden">
             
             {/* Top Auto-Submit 1.2s Silence Countdown Bar */}
@@ -253,7 +255,7 @@ export const AudioOrb: React.FC<Props> = ({
                 }`} />
                 <span className="font-mono uppercase tracking-wider text-zinc-300 font-semibold text-[11px]">
                   {voiceState === 'LISTENING' ? 'Live Dictation (Wispr Flow Push-to-Talk)' :
-                   voiceState === 'PARSING' ? (hasGroq ? 'Groq LLaMA-3.3-70B JSON Extraction' : 'Smart Local Hinglish Parser') :
+                   voiceState === 'PARSING' ? (hasGroq ? 'Groq LLaMA-3.3-70B Primary Brain' : 'Smart Hinglish Engine') :
                    voiceState === 'AWAITING_APPROVAL' ? 'Credit Warning Confirmation' :
                    'Single-Breath Speech Stream'}
                 </span>
@@ -267,7 +269,7 @@ export const AudioOrb: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Entity Highlighting in Real Time */}
+            {/* Entity Highlighting in Real Time in the transcript */}
             <div className="text-base font-medium text-zinc-100 leading-snug font-sans">
               {visualTokens.map((token, idx) => {
                 if (token.type === 'correction') {
@@ -314,6 +316,40 @@ export const AudioOrb: React.FC<Props> = ({
               })}
             </div>
 
+            {/* Requirement 3: Live detected entity pills in real time WHILE the user is speaking! */}
+            <div className="mt-2 pt-2 border-t border-white/[0.08] flex items-center flex-wrap gap-2 text-xs font-mono">
+              <span className="text-zinc-500 text-[10px] uppercase font-bold flex items-center gap-1">
+                <Radio className="w-3 h-3 text-cyan-400 animate-pulse" />
+                Live Entities:
+              </span>
+
+              {liveEntities.party ? (
+                <span className="px-2 py-0.5 rounded-md bg-cyan-950 border border-cyan-400 text-cyan-200 font-bold">
+                  Party: {liveEntities.party}
+                </span>
+              ) : (
+                <span className="text-zinc-600 italic text-[11px]">Party pending...</span>
+              )}
+
+              {liveEntities.items.map((it, idx) => (
+                <span key={idx} className="px-2 py-0.5 rounded-md bg-zinc-800 border border-white/20 text-white font-semibold">
+                  {it.qty} × {it.name}
+                </span>
+              ))}
+
+              {liveEntities.cashPaid !== undefined && (
+                <span className="px-2 py-0.5 rounded-md bg-emerald-950 border border-emerald-400 text-emerald-300 font-bold">
+                  Cash Paid: -₹{liveEntities.cashPaid}
+                </span>
+              )}
+
+              {liveEntities.hasUdhaar && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-950 border border-amber-400 text-amber-300 font-bold">
+                  Udhaar: Rest on Credit
+                </span>
+              )}
+            </div>
+
           </div>
         </div>
       )}
@@ -336,7 +372,7 @@ export const AudioOrb: React.FC<Props> = ({
             title="Press and hold or tap Spacebar"
           >
             <Footprints className={`w-4 h-4 ${isFootPedalPressed ? 'text-black animate-spin' : 'text-cyan-400'}`} />
-            <span>{isFootPedalPressed ? 'RELEASE PEDAL' : 'HOLD PEDAL [SPACE]'}</span>
+            <span>{isFootPedalPressed ? 'PEDAL DOWN (HOLDING)' : 'PEDAL READY [SPACE]'}</span>
           </button>
 
           {/* Groq Key Config Pill */}
@@ -374,10 +410,20 @@ export const AudioOrb: React.FC<Props> = ({
         {/* Right: Quick Demo Scenarios */}
         <div className="flex items-center gap-2">
           
+          {/* Manoj Demo (Hindi Numbers + Opener Stripping) */}
+          <button
+            onClick={onTriggerManojDemo}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1C1C22] hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-cyan-300 hover:text-white transition-all shadow-sm"
+            title="Test: Suna bhai aapane Manoj ne 16 inch Jay Patta ek aur do boss oil filter liya, 500 diya baki udhar"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Manoj (Hindi Numbers)</span>
+          </button>
+
           {/* Unseen Generic Hinglish ("Shri Hari Ne ₹40 ki dibbi") */}
           <button
             onClick={onTriggerShriHariDemo}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1C1C22] hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-300 hover:text-white transition-all shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#18181E] hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-300 hover:text-white transition-all shadow-sm"
             title="Test arbitrary Hinglish: 'Shri Hari Ne ₹40 ki dibbi Lekar Gaya Udhar per'"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
