@@ -18,8 +18,8 @@ export function computeDeterministicMath(
 
   // 1. Calculate return credit
   for (const ret of command.returns) {
-    const item = stockInventory.find(s => s.sku === ret.resolvedSku);
-    const unitPrice = ret.unitPrice || item?.price || 0;
+    const item = stockInventory.find(s => (s.sku && s.sku === ret.resolvedSku) || (s.code && s.code === ret.resolvedSku));
+    const unitPrice = ret.unitPrice || item?.rate || item?.price || 0;
     const total = ret.quantity * unitPrice;
     swapCredit += total;
   }
@@ -30,8 +30,8 @@ export function computeDeterministicMath(
   if (isSwap && command.sales.length > 0) {
     // First sale item is treated as the replacement in swap
     const swappedSale = command.sales[0];
-    const item = stockInventory.find(s => s.sku === swappedSale.resolvedSku);
-    const unitPrice = swappedSale.unitPrice || item?.price || 0;
+    const item = stockInventory.find(s => (s.sku && s.sku === swappedSale.resolvedSku) || (s.code && s.code === swappedSale.resolvedSku));
+    const unitPrice = swappedSale.unitPrice || item?.rate || item?.price || 0;
     swapCharge = swappedSale.resolvedQuantity * unitPrice;
 
     const swapDeltaVal = swapCharge - swapCredit;
@@ -48,8 +48,8 @@ export function computeDeterministicMath(
     // Remaining sales are additional items
     for (let i = 1; i < command.sales.length; i++) {
       const sale = command.sales[i];
-      const sItem = stockInventory.find(s => s.sku === sale.resolvedSku);
-      const sPrice = sale.unitPrice || sItem?.price || 0;
+      const sItem = stockInventory.find(s => (s.sku && s.sku === sale.resolvedSku) || (s.code && s.code === sale.resolvedSku));
+      const sPrice = sale.unitPrice || sItem?.rate || sItem?.price || 0;
       const sTotal = sale.resolvedQuantity * sPrice;
       additionalSalesTotal += sTotal;
 
@@ -64,8 +64,8 @@ export function computeDeterministicMath(
   } else {
     // Direct returns without swap
     for (const ret of command.returns) {
-      const item = stockInventory.find(s => s.sku === ret.resolvedSku);
-      const unitPrice = ret.unitPrice || item?.price || 0;
+      const item = stockInventory.find(s => (s.sku && s.sku === ret.resolvedSku) || (s.code && s.code === ret.resolvedSku));
+      const unitPrice = ret.unitPrice || item?.rate || item?.price || 0;
       const total = ret.quantity * unitPrice;
       const itemName = ret.resolvedName || ret.rawAlias || item?.name || 'Returned Part';
 
@@ -79,8 +79,8 @@ export function computeDeterministicMath(
 
     // Regular sales without swap (e.g. "Shri Hari Ne ₹40 ki dibbi Lekar Gaya")
     for (const sale of command.sales) {
-      const sItem = stockInventory.find(s => s.sku === sale.resolvedSku);
-      const sPrice = sale.unitPrice || sItem?.price || 0;
+      const sItem = stockInventory.find(s => (s.sku && s.sku === sale.resolvedSku) || (s.code && s.code === sale.resolvedSku));
+      const sPrice = sale.unitPrice || sItem?.rate || sItem?.price || 0;
       const sTotal = sale.resolvedQuantity * sPrice;
       additionalSalesTotal += sTotal;
 
@@ -146,30 +146,39 @@ export function createTransactionRecord(
 
   // 1. Returns add to stock (+qty)
   for (const ret of command.returns) {
-    const item = currentStock.find(s => s.sku === ret.resolvedSku);
+    const item = currentStock.find(s => (s.sku && s.sku === ret.resolvedSku) || (s.code && s.code === ret.resolvedSku));
     if (item) {
+      const currentQty = item.quantity ?? item.stock ?? 0;
+      const skuCode = item.sku || item.code;
       stockChanges.push({
-        sku: item.sku,
+        sku: skuCode,
         name: item.name,
         change: +ret.quantity,
-        newQty: item.quantity + ret.quantity,
+        newQty: currentQty + ret.quantity,
       });
     }
   }
 
   // 2. Sales deduct from stock (-qty)
   for (const sale of command.sales) {
-    const item = currentStock.find(s => s.sku === sale.resolvedSku || s.name.toLowerCase() === sale.rawAlias.toLowerCase());
+    const item = currentStock.find(s => 
+      (s.sku && s.sku === sale.resolvedSku) || 
+      (s.code && s.code === sale.resolvedSku) || 
+      s.name.toLowerCase() === sale.rawAlias.toLowerCase()
+    );
     if (item) {
+      const currentQty = item.quantity ?? item.stock ?? 0;
+      const skuCode = item.sku || item.code;
       stockChanges.push({
-        sku: item.sku,
+        sku: skuCode,
         name: item.name,
         change: -sale.resolvedQuantity,
-        newQty: Math.max(0, item.quantity - sale.resolvedQuantity),
+        newQty: Math.max(0, currentQty - sale.resolvedQuantity),
       });
     }
   }
 
+  const beforeUdhaar = party.overdue ?? party.balance ?? 0;
   return {
     id: `TXN-${Date.now().toString(36).toUpperCase()}`,
     timestamp: new Date().toLocaleTimeString('en-IN', {
@@ -184,8 +193,8 @@ export function createTransactionRecord(
     parsedCommand: command,
     math,
     stockChanges,
-    partyUdhaarBefore: party.overdue,
-    partyUdhaarAfter: party.overdue + math.netUdhaar,
+    partyUdhaarBefore: beforeUdhaar,
+    partyUdhaarAfter: beforeUdhaar + math.netUdhaar,
     cashLogged: math.cashPaid,
     status: 'COMMITTED',
   };

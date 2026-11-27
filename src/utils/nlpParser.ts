@@ -121,8 +121,8 @@ async function callGroqLlama(
 ): Promise<StrictParsedCommand | null> {
   const systemPrompt = `You are an expert strict JSON extractor for Indian auto and truck spare-parts shop counters in Tier-2/3 markets.
 The shopkeeper speaks fast, code-mixed Hinglish and regional trade slang.
-Known inventory SKUs: ${stockInventory.map(s => `"${s.name}" (SKU: ${s.sku}, ₹${s.price})`).join(', ')}.
-Known parties: ${existingParties.map(p => `"${p.name}" (Overdue: ₹${p.overdue})`).join(', ')}.
+Known inventory SKUs: ${stockInventory.map(s => `"${s.name}" (SKU: ${s.sku || s.code}, ₹${s.price || s.rate})`).join(', ')}.
+Known parties: ${existingParties.map(p => `"${p.name}" (Overdue: ₹${p.overdue ?? p.balance})`).join(', ')}.
 
 Rules:
 1. Strip conversational openers ("suna bhai", "arre", "aapane", "apne", "wala", "bhai") BEFORE extracting the customer name. E.g. "Suna Bhai aapane Manoj Ne..." -> customerQuery MUST be "Manoj".

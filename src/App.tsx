@@ -1,876 +1,1049 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Party,
-  StockItem,
-  TransactionRecord,
-  VoiceState,
-  PendingAmbiguity,
-  NeedsReviewItem,
-  StrictParsedCommand,
-  MathBreakdown,
+  AppState,
+  StudioView,
+  ScreenType,
+  LiveStep,
+  Phone2VoiceState,
+  StreamTransaction,
 } from './types';
-import { INITIAL_PARTIES, INITIAL_STOCK } from './data/seedData';
+import { getInitialAppState } from './data/seedData';
+import { repository } from './db/repository';
+import { FluidOrb } from './utils/fluidOrb';
 import { soundEngine } from './utils/audioSynth';
-import { speechHandler } from './utils/speech';
-import { extractStructuredCommand } from './utils/nlpParser';
-import { computeDeterministicMath, createTransactionRecord } from './utils/ledgerEngine';
-import { AmbientHUDHeader } from './components/AmbientHUDHeader';
-import { LiveLedgerColumn } from './components/LiveLedgerColumn';
-import { PartiesColumn } from './components/PartiesColumn';
-import { InventoryColumn } from './components/InventoryColumn';
-import { AudioOrb } from './components/AudioOrb';
-import { DisambiguationModal } from './components/DisambiguationModal';
-import { CreditWarningBanner } from './components/CreditWarningBanner';
-import { NeedsReviewDrawer } from './components/NeedsReviewDrawer';
+import { formatINR } from './utils/format';
+import { buildWhatsAppInvoiceUrl } from './utils/whatsapp';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { StudioBar } from './components/StudioBar';
+import { NavRail } from './components/NavRail';
+import { CounterScreen } from './components/CounterScreen';
+import { InventoryScreen } from './components/InventoryScreen';
+import { PartiesScreen } from './components/PartiesScreen';
+import { ReviewScreen } from './components/ReviewScreen';
+import { GeminiLiveOverlay } from './components/GeminiLiveOverlay';
+import { MobileGallery } from './components/MobileGallery';
+import { FloatingHorizonPill } from './components/FloatingHorizonPill';
+import { UndoPill } from './components/UndoPill';
+import { Toast } from './components/Toast';
+import { ScenarioDrawer, JudgeScenario } from './components/ScenarioDrawer';
+import { SettingsModal } from './components/SettingsModal';
+import { ReceiptModal } from './components/ReceiptModal';
 
-export const App: React.FC = () => {
-  // State: Data Models
-  const [parties, setParties] = useState<Party[]>(INITIAL_PARTIES);
-  const [stock, setStock] = useState<StockItem[]>(INITIAL_STOCK);
-  const [transactions, setTransactions] = useState<TransactionRecord[]>([]);
-  const [todayCash, setTodayCash] = useState<number>(1400); // Morning drawer cash baseline
-  const [needsReviewItems, setNeedsReviewItems] = useState<NeedsReviewItem[]>([]);
+const MainApp: React.FC = () => {
+  const { theme } = useTheme();
 
-  // State: Voice & Interactive Flow
-  const [voiceState, setVoiceState] = useState<VoiceState>('IDLE');
-  const [isFootPedalPressed, setIsFootPedalPressed] = useState<boolean>(false);
-  const [currentTranscript, setCurrentTranscript] = useState<string>('');
-  const [interimTranscript, setInterimTranscript] = useState<string>('');
-  const [silenceProgress, setSilenceProgress] = useState<number>(0);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [isReviewDrawerOpen, setIsReviewDrawerOpen] = useState<boolean>(false);
+  // Application State backed by IndexedDB
+  const [appState, setAppState] = useState<AppState>(getInitialAppState);
+  const [lastUndoSnapshot, setLastUndoSnapshot] = useState<AppState | null>(null);
 
-  // State: Clarification TTS Synchronization (Bug 1 Fix)
-  const [isTTSPlaying, setIsTTSPlaying] = useState<boolean>(false);
-  const [isClarificationListening, setIsClarificationListening] = useState<boolean>(false);
+  // View & Screen Navigation State
+  const [currentView, setCurrentView] = useState<StudioView>('desktop');
+  const [currentScreen, setCurrentScreen] = useState<ScreenType>('counter');
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
 
-  // State: Ambiguity & Approval
-  const [pendingAmbiguity, setPendingAmbiguity] = useState<PendingAmbiguity | null>(null);
-  const [ambiguityCountdown, setAmbiguityCountdown] = useState<number>(5);
-  const [pendingCreditApproval, setPendingCreditApproval] = useState<{
-    party: Party;
-    command: StrictParsedCommand;
-    math: MathBreakdown;
-  } | null>(null);
-  const [creditCountdown, setCreditCountdown] = useState<number>(5);
+  // Modals & Drawers
+  const [isScenariosOpen, setIsScenariosOpen] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [receiptToPrint, setReceiptToPrint] = useState<StreamTransaction | null>(null);
 
-  // State: 10-Second Undo
-  const [canUndoId, setCanUndoId] = useState<string | null>(null);
-  const [undoCountdown, setUndoCountdown] = useState<number>(10);
+  // Gemini Live Overlay State
+  const [isLiveOpen, setIsLiveOpen] = useState<boolean>(false);
+  const [liveStep, setLiveStep] = useState<LiveStep>('idle');
+  const [liveCaptionHtml, setLiveCaptionHtml] = useState<string>('');
+  const [liveKickerText, setLiveKickerText] = useState<string>('');
+  const [liveMathStripHtml, setLiveMathStripHtml] = useState<string | null>(null);
+  const [liveTimerHint, setLiveTimerHint] = useState<string>('');
 
-  // Highlighting
-  const [highlightedPartyId, setHighlightedPartyId] = useState<string | undefined>(undefined);
-  const [highlightedSku, setHighlightedSku] = useState<string | undefined>(undefined);
+  // 5-Second Listening Ring Countdown State
+  const [isListeningRingActive, setIsListeningRingActive] = useState<boolean>(false);
+  const [ringProgressFraction, setRingProgressFraction] = useState<number>(0);
+  const [ringColorHex, setRingColorHex] = useState<string>('#38BDF8');
 
-  // Refs for timers
-  const ambiguityTimerRef = useRef<any>(null);
-  const creditTimerRef = useRef<any>(null);
+  // 10-Second Undo Banner State
+  const [isUndoVisible, setIsUndoVisible] = useState<boolean>(false);
+  const [undoSeconds, setUndoSeconds] = useState<number>(10);
+
+  // Phone 2 Full-Screen Showcase State
+  const [phone2State, setPhone2State] = useState<Phone2VoiceState>('listening');
+
+  // Toast Notification State
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Auto Live Demo State
+  const [isDemoRunning, setIsDemoRunning] = useState<boolean>(false);
+
+  // Real Web Audio Microphone State
+  const [realMicActive, setRealMicActive] = useState<boolean>(false);
+
+  // Canvas Refs for all 5 fluid orbs
+  const restingCanvasRef = useRef<HTMLCanvasElement>(null);
+  const heroCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mobMiniCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mobSheetCanvasRef = useRef<HTMLCanvasElement>(null);
+  const p2CanvasRef = useRef<HTMLCanvasElement>(null);
+
+  // FluidOrb instances ref
+  const orbsRef = useRef<{
+    resting?: FluidOrb;
+    hero?: FluidOrb;
+    mobMini?: FluidOrb;
+    mobSheet?: FluidOrb;
+    p2?: FluidOrb;
+  }>({});
+
+  // Timers Refs
+  const demoTimersRef = useRef<any[]>([]);
+  const listenRingTimerRef = useRef<any>(null);
   const undoTimerRef = useRef<any>(null);
-  const typingTimerRef = useRef<any>(null);
+  const toastTimerRef = useRef<any>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const micDataArrayRef = useRef<Uint8Array | null>(null);
+  const speechRecRef = useRef<any>(null);
 
-  // Derived Top HUD Totals
-  const totalUdhaar = parties.reduce((sum, p) => sum + p.overdue, 0);
-  const lowStockCount = stock.filter(s => s.quantity < s.minThreshold).length;
+  // Toast helper
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 2800);
+  }, []);
 
-  // Handle Foot Pedal Down (Spacebar or Click)
-  const handlePedalDown = useCallback(() => {
-    if (isFootPedalPressed) return;
-    setIsFootPedalPressed(true);
-    soundEngine.playFootPedal(true);
-    setVoiceState('LISTENING');
-    setCurrentTranscript('');
-    setInterimTranscript('');
-    setSilenceProgress(0);
+  // Hydrate from IndexedDB on initial mount
+  useEffect(() => {
+    repository.initDatabase().then((hydrated) => {
+      setAppState(hydrated);
+    });
+  }, []);
 
-    // Start Web Speech API recognition
-    speechHandler.startListening(
-      (text, isFinal) => {
-        // Spoken Undo check while 10s undo banner is active
-        if (canUndoId && (text.toLowerCase().includes('undo') || text.toLowerCase().includes('wapas'))) {
-          handleUndo(canUndoId);
-          return;
+  // Initialize and run silky 60FPS fluid orb animation loop (aware of theme)
+  useEffect(() => {
+    const orbs = orbsRef.current;
+    if (restingCanvasRef.current) {
+      orbs.resting = new FluidOrb(restingCanvasRef.current, { palette: 'cool', energy: 0.22, phase: 0.3 });
+    }
+    if (heroCanvasRef.current) {
+      orbs.hero = new FluidOrb(heroCanvasRef.current, { palette: 'cool', energy: 0.72, phase: 1.4, useRealMic: true });
+    }
+    if (mobMiniCanvasRef.current) {
+      orbs.mobMini = new FluidOrb(mobMiniCanvasRef.current, { palette: 'cool', energy: 0.28, phase: 2.1 });
+    }
+    if (mobSheetCanvasRef.current) {
+      orbs.mobSheet = new FluidOrb(mobSheetCanvasRef.current, { palette: 'cool', energy: 0.75, phase: 3.3 });
+    }
+    if (p2CanvasRef.current) {
+      orbs.p2 = new FluidOrb(p2CanvasRef.current, { palette: 'cool', energy: 0.78, phase: 4.5 });
+    }
+
+    let animId: number;
+    const isLight = theme === 'light';
+
+    const tick = (nowMs: number) => {
+      const timeSec = nowMs * 0.001;
+      let micLevel = 0;
+      if (realMicActive && micAnalyserRef.current && micDataArrayRef.current) {
+        micAnalyserRef.current.getByteFrequencyData(micDataArrayRef.current as any);
+        let sum = 0;
+        for (let i = 0; i < micDataArrayRef.current.length; i++) {
+          sum += micDataArrayRef.current[i];
         }
-
-        if (isFinal) {
-          setCurrentTranscript(text);
-          setInterimTranscript('');
-        } else {
-          setInterimTranscript(text);
-        }
-      },
-      (finalText) => {
-        handleProcessSpeech(finalText);
+        micLevel = sum / micDataArrayRef.current.length / 90;
       }
-    );
-  }, [isFootPedalPressed, canUndoId]);
 
-  // Handle Foot Pedal Up (Release)
-  const handlePedalUp = useCallback(() => {
-    if (!isFootPedalPressed) return;
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
+      if (orbs.resting && restingCanvasRef.current) orbs.resting.render(timeSec, micLevel, isLight);
+      if (orbs.hero && heroCanvasRef.current) orbs.hero.render(timeSec, micLevel, isLight);
+      if (orbs.mobMini && mobMiniCanvasRef.current) orbs.mobMini.render(timeSec, micLevel, isLight);
+      if (orbs.mobSheet && mobSheetCanvasRef.current) orbs.mobSheet.render(timeSec, micLevel, isLight);
+      if (orbs.p2 && p2CanvasRef.current) orbs.p2.render(timeSec, micLevel, isLight);
 
-    const text = speechHandler.stopListening();
-    const fullText = (currentTranscript || text || interimTranscript).trim();
+      animId = requestAnimationFrame(tick);
+    };
 
-    // Check for spoken undo on release
-    if (canUndoId && (fullText.toLowerCase().includes('undo') || fullText.toLowerCase().includes('wapas'))) {
-      handleUndo(canUndoId);
+    animId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(animId);
+    };
+  }, [realMicActive, theme]);
+
+  // Stop 5s circular listening ring
+  const stopListenRing = useCallback(() => {
+    if (listenRingTimerRef.current) {
+      clearInterval(listenRingTimerRef.current);
+      listenRingTimerRef.current = null;
+    }
+    setIsListeningRingActive(false);
+    setRingProgressFraction(0);
+  }, []);
+
+  // Start 5s circular listening ring
+  const startListenRing = useCallback(
+    (seconds: number, colorHex: string, onTimeout?: () => void) => {
+      stopListenRing();
+      setRingColorHex(colorHex);
+      setRingProgressFraction(0);
+      setIsListeningRingActive(true);
+
+      const start = performance.now();
+      const totalMs = seconds * 1000;
+
+      listenRingTimerRef.current = setInterval(() => {
+        const elapsed = performance.now() - start;
+        const frac = Math.min(1, elapsed / totalMs);
+        setRingProgressFraction(frac);
+
+        const left = Math.max(0, (totalMs - elapsed) / 1000);
+        setLiveTimerHint(`Mic open automatically after TTS · ${left.toFixed(1)}s remaining`);
+
+        if (frac >= 1) {
+          stopListenRing();
+          if (onTimeout) onTimeout();
+        }
+      }, 50);
+    },
+    [stopListenRing]
+  );
+
+  // Close live voice interface cleanly
+  const closeLiveVoice = useCallback(() => {
+    setIsLiveOpen(false);
+    setLiveStep('idle');
+    stopListenRing();
+
+    // Clear demo timers
+    demoTimersRef.current.forEach((t) => clearTimeout(t));
+    demoTimersRef.current = [];
+    setIsDemoRunning(false);
+
+    // Stop real mic if active
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch (_) {}
+      speechRecRef.current = null;
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    setRealMicActive(false);
+  }, [stopListenRing]);
+
+  // Park in Needs Review (persisted to IndexedDB)
+  const parkSureshInReview = useCallback(async () => {
+    const item = {
+      id: 'REV-' + Math.floor(30 + Math.random() * 60),
+      time: 'Just now',
+      reason: 'Parked during credit pushback',
+      quoteHtml:
+        'Suresh Auto swap 14"→16" JAI patta + 3× Bosch filter, <span class="uncertain-mark">₹620 udhaar overdue check</span>.',
+      rawTranscript:
+        'Suresh Auto returned 14-inch JAI patta, swap 16-inch, 3 Bosch filters, 500 cash, rest udhaar.',
+      partyId: 'suresh-auto',
+      partyName: 'Suresh Auto',
+      skuId: 'bosch-std',
+      skuName: 'Bosch Oil Filter (Std)',
+      qty: 3,
+      rate: 240,
+      cashPaid: 500,
+    };
+    const updated = await repository.addReviewItem(item);
+    setAppState(updated);
+    closeLiveVoice();
+    showToast('Parked safely in Needs Review — live books untouched');
+  }, [closeLiveVoice, showToast]);
+
+  // Trigger 10-second Undo pill
+  const showUndoBanner = useCallback(() => {
+    setIsUndoVisible(true);
+    setUndoSeconds(10);
+    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
+
+    undoTimerRef.current = setInterval(() => {
+      setUndoSeconds((prev) => {
+        if (prev <= 1) {
+          clearInterval(undoTimerRef.current);
+          setIsUndoVisible(false);
+          setLastUndoSnapshot(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+  }, []);
+
+  // Atomic commit of Suresh transaction with IndexedDB persistence
+  const commitSureshDemo = useCallback(
+    async (targetPartyId: 'suresh-auto' | 'suresh-kumar' = 'suresh-auto') => {
+      stopListenRing();
+      setLiveStep('commit');
+      orbsRef.current.hero?.setMode('emerald', 0.95);
+      soundEngine.playTone('commit');
+
+      const partyName = targetPartyId === 'suresh-auto' ? 'Suresh Auto' : 'Suresh Kumar';
+      setLastUndoSnapshot(JSON.parse(JSON.stringify(appState)));
+
+      const newTx: StreamTransaction = {
+        id: 'TXN-403',
+        party: partyName,
+        time: 'Just now',
+        summary: 'Swap 14"→16" JAI Patta · 3× Bosch Oil Filter (Std)',
+        cashDelta: 500,
+        udhaarDelta: 620,
+        fresh: true,
+        lines: [
+          { label: 'Swap delta (14" return → 16" JAI Patta)', value: '+₹400' },
+          { label: '3 × Bosch Oil Filter (Std @ ₹240)', value: '+₹720' },
+          { label: 'Cash paid', value: '-₹500', tone: 'emerald' },
+        ],
+        totalLabel: 'Net Udhaar',
+        totalValue: '+₹620',
+        totalTone: 'amber',
+        transcript:
+          'Arre, Suresh returned the 14-inch JAI patta, swap with 16-inch, add 2 Bosch oil filters—nahi 3—he paid 500 cash, put the rest on udhaar.',
+        json: {
+          party: partyName,
+          actions: [
+            { type: 'SWAP', returned: 'JAI-LS-14', issued: 'JAI-LS-16', qty: 1 },
+            { type: 'SALE', sku: 'BSH-OF-240', qty: 3, corrected_from: 2 },
+          ],
+          cash_paid: 500,
+          udhaar_delta: 620,
+        },
+      };
+
+      const updated = await repository.commitTransaction(
+        newTx,
+        500,
+        620,
+        [
+          { skuId: 'jai-14', stockDelta: +1 },
+          { skuId: 'jai-16', stockDelta: -1 },
+          { skuId: 'bosch-std', stockDelta: -3 },
+        ],
+        { partyId: targetPartyId, partyName, udhaarDelta: 620 }
+      );
+
+      setAppState(updated);
+
+      setTimeout(() => {
+        closeLiveVoice();
+        setCurrentScreen('counter');
+        showUndoBanner();
+      }, 650);
+    },
+    [stopListenRing, appState, closeLiveVoice, showUndoBanner]
+  );
+
+  // Undo transaction atomically with IndexedDB restoration
+  const handleUndo = useCallback(async () => {
+    if (!lastUndoSnapshot) return;
+    const restored = await repository.restoreSnapshot(lastUndoSnapshot);
+    setAppState(restored);
+    setLastUndoSnapshot(null);
+    setIsUndoVisible(false);
+    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
+    soundEngine.playTone('open');
+    showToast('Reversed all cash, udhaar & stock changes atomically');
+  }, [lastUndoSnapshot, showToast]);
+
+  // Set the voice overlay step
+  const goToLiveStep = useCallback(
+    (step: LiveStep) => {
+      setLiveStep(step);
+      stopListenRing();
+
+      if (step === 'dictating') {
+        orbsRef.current.hero?.setMode('cool', 0.78);
+        setLiveKickerText('Listening · Wispr Flow Hinglish Stream');
+        setLiveMathStripHtml(null);
+        setLiveTimerHint('Streaming single-breath command · Tap orb or wait to resolve');
+
+        const tokens = [
+          '“Arre, ',
+          '<span class="entity-u">Suresh</span> ',
+          'returned the ',
+          '<span class="entity-u">14-inch JAI patta</span>, ',
+          'swap with ',
+          '<span class="entity-u">16-inch</span>, ',
+          'add ',
+          '<span class="entity-strike">2</span>',
+          '<span class="entity-bold">3</span> ',
+          '<span class="entity-u">Bosch oil filters</span>, ',
+          'he paid ',
+          '<span class="entity-cash">500 cash</span>, ',
+          'put the rest on ',
+          '<span class="entity-udhaar">udhaar</span>.”',
+        ];
+
+        let accumulated = '';
+        tokens.forEach((chunk, idx) => {
+          const t = setTimeout(() => {
+            accumulated += chunk;
+            setLiveCaptionHtml(accumulated);
+          }, idx * 165);
+          demoTimersRef.current.push(t);
+        });
+        return;
+      }
+
+      if (step === 'disambiguate') {
+        orbsRef.current.hero?.setMode('cool', 0.55);
+        setLiveKickerText('Clarifying Party · 2 Matches Found');
+        setLiveCaptionHtml('“Suresh Auto or Suresh Kumar?”');
+        setLiveMathStripHtml(null);
+        setLiveTimerHint('Speaking prompt… mic opens automatically');
+
+        soundEngine.speakPrompt('Suresh Auto or Suresh Kumar?', () => {
+          startListenRing(5, '#38BDF8', () => {
+            if (!isDemoRunning) {
+              parkSureshInReview();
+            }
+          });
+        });
+        return;
+      }
+
+      if (step === 'pushback') {
+        orbsRef.current.hero?.setMode('amber', 0.68);
+        soundEngine.playTone('warn');
+        setLiveKickerText('Proactive Credit Risk Pushback');
+        setLiveCaptionHtml(
+          '“Heads up — <span class="entity-bold">Suresh Auto</span> has <span class="c-amber">₹14,200</span> overdue. Still approve <span class="entity-bold">₹620</span>?”'
+        );
+        setLiveMathStripHtml(`
+          <span>Swap +₹400</span>
+          <span class="math-sep">·</span>
+          <span>3×₹240 +₹720</span>
+          <span class="math-sep">·</span>
+          <span class="c-emerald">Cash -₹500</span>
+          <span class="math-sep">→</span>
+          <span class="c-amber" style="font-weight:600;">+₹620 Udhaar</span>
+        `);
+        setLiveTimerHint('Speaking credit alert… mic opens automatically');
+
+        soundEngine.speakPrompt('Heads up, Suresh Auto has 14,200 overdue. Still approve 620?', () => {
+          startListenRing(5, '#FBBF24', () => {
+            if (!isDemoRunning) {
+              parkSureshInReview();
+            }
+          });
+        });
+        return;
+      }
+
+      if (step === 'commit') {
+        orbsRef.current.hero?.setMode('emerald', 0.95);
+        soundEngine.playTone('commit');
+        setLiveKickerText('Atomic Commit Verified');
+        setLiveCaptionHtml(
+          'Logged <span class="c-emerald">+₹500 cash</span> &amp; <span class="c-amber">+₹620 udhaar</span> for Suresh Auto.'
+        );
+        setLiveTimerHint('Updating counter ledger, party khata & inventory…');
+      }
+    },
+    [stopListenRing, startListenRing, isDemoRunning, parkSureshInReview]
+  );
+
+  // Open live voice overlay
+  const openLiveVoice = useCallback(
+    (initialStep: LiveStep = 'dictating') => {
+      if (currentView !== 'desktop') setCurrentView('desktop');
+      setIsLiveOpen(true);
+      soundEngine.playTone('open');
+      goToLiveStep(initialStep);
+    },
+    [currentView, goToLiveStep]
+  );
+
+  // Advance step when user taps hero orb
+  const handleAdvanceLiveStep = useCallback(() => {
+    if (liveStep === 'dictating') goToLiveStep('disambiguate');
+    else if (liveStep === 'disambiguate') goToLiveStep('pushback');
+    else if (liveStep === 'pushback') commitSureshDemo('suresh-auto');
+  }, [liveStep, goToLiveStep, commitSureshDemo]);
+
+  // Choreographed Play Live Demo toggle
+  const handleToggleAutoDemo = useCallback(async () => {
+    if (isDemoRunning) {
+      closeLiveVoice();
       return;
     }
 
-    if (fullText) {
-      handleProcessSpeech(fullText);
-    } else {
-      setTimeout(() => {
-        setVoiceState('IDLE');
-      }, 500);
-    }
-  }, [isFootPedalPressed, currentTranscript, interimTranscript, canUndoId]);
+    if (currentView !== 'desktop') setCurrentView('desktop');
 
-  // Keyboard Shortcuts (Space for Foot Pedal, Z for Undo, 1/2 for options)
+    // Reset initial state if demo already ran
+    if (appState.stream.some((t) => t.id === 'TXN-403')) {
+      const reset = await repository.resetToFactoryState();
+      setAppState(reset);
+    }
+
+    setIsDemoRunning(true);
+    openLiveVoice('dictating');
+
+    demoTimersRef.current.push(
+      setTimeout(() => {
+        goToLiveStep('disambiguate');
+      }, 3100)
+    );
+
+    demoTimersRef.current.push(
+      setTimeout(() => {
+        goToLiveStep('pushback');
+      }, 6500)
+    );
+
+    demoTimersRef.current.push(
+      setTimeout(() => {
+        commitSureshDemo('suresh-auto');
+        setIsDemoRunning(false);
+      }, 10400)
+    );
+  }, [isDemoRunning, currentView, appState.stream, openLiveVoice, goToLiveStep, commitSureshDemo, closeLiveVoice]);
+
+  // Custom Hinglish Parser & Execution with IndexedDB
+  const handleCustomCommand = useCallback(
+    async (raw: string) => {
+      const text = raw.trim();
+      if (!text) return;
+
+      const lower = text.toLowerCase();
+      // Self-corrections: "2 nahi 3" -> "3"
+      const cleaned = lower.replace(
+        /\b(\d+|ek|do|teen|chaar|paanch)\s*[-—,]?\s*(nahi|wait|matlab)\s*(\d+|ek|do|teen|chaar|paanch)\b/gi,
+        '$3'
+      );
+
+      const numWords: Record<string, number> = {
+        ek: 1, one: 1, do: 2, two: 2, teen: 3, three: 3, chaar: 4, four: 4, paanch: 5, five: 5,
+      };
+      const toQty = (tok: string) => numWords[tok] || parseInt(tok, 10) || 1;
+
+      // Extract party name
+      let matchedParty = appState.parties.find((p) =>
+        cleaned.includes(p.name.toLowerCase().split(' ')[0])
+      );
+      let partyName = matchedParty ? matchedParty.name : null;
+      if (!partyName) {
+        const stripped = text.replace(/^(arre|suna bhai|bhai|aapane|apne)\s+/i, '');
+        const firstWord = stripped.split(/\s+/)[0]?.replace(/[^a-zA-Z]/g, '');
+        partyName =
+          firstWord && firstWord.length > 2
+            ? firstWord.charAt(0).toUpperCase() + firstWord.slice(1)
+            : 'Walk-in Mechanic';
+      }
+
+      // Extract SKUs with phonetic Indian aliases
+      const skuMatchers = [
+        { id: 'jai-14', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:14[\s-]*inch|14")\s*(?:jai|jay)?\s*patta/i },
+        { id: 'jai-16', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:16[\s-]*inch|16")\s*(?:jai|jay)?\s*patta/i },
+        { id: 'bosch-hd', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:heavy|hd)\s*(?:bosch|boss|bosh)\s*(?:oil\s*)?filter/i },
+        { id: 'bosch-std', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:bosch|boss|bosh)\s*(?:oil\s*)?filter/i },
+        { id: 'dayco-belt', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:dayco|daico|fan)\s*belt/i },
+        { id: 'skf-bearing', regex: /(\d+|ek|do|teen|chaar|paanch)?\s*(?:skf|wheel)\s*bearing/i },
+      ];
+
+      const picked: { sku: any; qty: number }[] = [];
+      for (const m of skuMatchers) {
+        const hit = cleaned.match(m.regex);
+        if (hit) {
+          const sku = appState.inventory.find((s) => s.id === m.id);
+          if (sku && !picked.some((p) => p.sku.id === sku.id)) {
+            picked.push({ sku, qty: toQty(hit[1]) });
+          }
+        }
+      }
+
+      // Extract cash paid
+      let cashPaid = 0;
+      const cashMatch1 = cleaned.match(/(?:paid|diya|de diya|jama)\s*₹?\s*(\d+)/i);
+      const cashMatch2 = cleaned.match(/₹?\s*(\d+)\s*(?:cash|diya|de diya|jama|paid)/i);
+      if (cashMatch1) cashPaid = parseInt(cashMatch1[1], 10);
+      else if (cashMatch2) cashPaid = parseInt(cashMatch2[1], 10);
+
+      // Guardrail: never commit ₹0 — route to Needs Review!
+      if (picked.length === 0 && cashPaid === 0) {
+        const reviewItem = {
+          id: 'REV-' + Math.floor(40 + Math.random() * 50),
+          time: 'Just now',
+          reason: 'Zero-rupee guardrail · SKU unclear',
+          quoteHtml: `<span class="uncertain-mark">${text}</span>`,
+          rawTranscript: text,
+          partyId: matchedParty ? matchedParty.id : 'ramesh-motors',
+          partyName,
+          skuId: 'bosch-std',
+          skuName: 'Bosch Oil Filter (Std)',
+          qty: 1,
+          rate: 240,
+          cashPaid: 0,
+        };
+        const updated = await repository.addReviewItem(reviewItem);
+        setAppState(updated);
+        closeLiveVoice();
+        showToast('Unclear SKU — safely routed to Needs Review (never commits ₹0)');
+        return;
+      }
+
+      // Deterministic math calculation
+      setLastUndoSnapshot(JSON.parse(JSON.stringify(appState)));
+
+      let gross = 0;
+      const lines: any[] = [];
+      const summaryParts: string[] = [];
+
+      picked.forEach(({ sku, qty }) => {
+        const sub = sku.rate * qty;
+        gross += sub;
+        lines.push({
+          label: `${qty} × ${sku.name} (@ ${formatINR(sku.rate)})`,
+          value: `+${formatINR(sub)}`,
+        });
+        summaryParts.push(`${qty}× ${sku.name}`);
+      });
+
+      const isUdhaar = /udhaar|udhar|baki|credit|rest/.test(cleaned);
+      let udhaarDelta = 0;
+      if (isUdhaar) {
+        udhaarDelta = Math.max(0, gross - cashPaid);
+      } else if (cashPaid === 0) {
+        cashPaid = gross;
+      } else {
+        udhaarDelta = Math.max(0, gross - cashPaid);
+      }
+
+      if (cashPaid > 0) {
+        lines.push({ label: 'Cash paid', value: `-${formatINR(cashPaid)}`, tone: 'emerald' });
+      }
+
+      const newTx: StreamTransaction = {
+        id: 'TXN-' + Math.floor(410 + Math.random() * 80),
+        party: partyName,
+        time: 'Just now',
+        summary: summaryParts.join(' · ') || 'Cash Collection',
+        cashDelta: cashPaid,
+        udhaarDelta,
+        fresh: true,
+        lines,
+        totalLabel: udhaarDelta > 0 ? 'Net Udhaar' : 'Settled in Cash',
+        totalValue: udhaarDelta > 0 ? `+${formatINR(udhaarDelta)}` : formatINR(cashPaid),
+        totalTone: (udhaarDelta > 0 ? 'amber' : 'emerald') as 'amber' | 'emerald',
+        transcript: text,
+        json: {
+          party: partyName,
+          items: picked.map((p) => ({ sku: p.sku.code, qty: p.qty })),
+          cash_paid: cashPaid,
+          udhaar_delta: udhaarDelta,
+        },
+      };
+
+      const updated = await repository.commitTransaction(
+        newTx,
+        cashPaid,
+        udhaarDelta,
+        picked.map((p) => ({ skuId: p.sku.id, stockDelta: -p.qty })),
+        { partyId: matchedParty?.id, partyName, udhaarDelta }
+      );
+
+      setAppState(updated);
+      goToLiveStep('commit');
+      setLiveCaptionHtml(
+        `Logged for <span class="entity-bold">${partyName}</span> — ${
+          cashPaid > 0 ? `<span class="c-emerald">+${formatINR(cashPaid)} cash</span>` : ''
+        } ${udhaarDelta > 0 ? `<span class="c-amber">+${formatINR(udhaarDelta)} udhaar</span>` : ''}`
+      );
+
+      setTimeout(() => {
+        closeLiveVoice();
+        setCurrentScreen('counter');
+        showUndoBanner();
+      }, 650);
+    },
+    [appState, closeLiveVoice, goToLiveStep, showToast, showUndoBanner]
+  );
+
+  // Toggle Live Browser Microphone (Web Audio + Speech Recognition)
+  const handleToggleRealMic = useCallback(async () => {
+    if (realMicActive) {
+      if (speechRecRef.current) {
+        try {
+          speechRecRef.current.stop();
+        } catch (_) {}
+        speechRecRef.current = null;
+      }
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+      setRealMicActive(false);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+
+      const AC = window.AudioContext || (window as any).webkitAudioContext;
+      const ctx = new AC();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      src.connect(analyser);
+
+      micAnalyserRef.current = analyser;
+      micDataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
+      setRealMicActive(true);
+      setLiveKickerText('Live Microphone · Speak Hinglish');
+
+      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SR) {
+        const sr = new SR();
+        sr.lang = 'en-IN';
+        sr.interimResults = true;
+        sr.onresult = (ev: any) => {
+          const transcript = Array.from(ev.results)
+            .map((r: any) => r[0].transcript)
+            .join('');
+          setLiveCaptionHtml(`“${transcript}”`);
+          if (ev.results[ev.results.length - 1].isFinal) {
+            handleCustomCommand(transcript);
+          }
+        };
+        speechRecRef.current = sr;
+        sr.start();
+      } else {
+        showToast('Mic audio-reactive orb live (use keyboard pill for text parsing)');
+      }
+    } catch (_) {
+      showToast('Mic permission unavailable — use keyboard input or Play Live Demo');
+    }
+  }, [realMicActive, handleCustomCommand, showToast]);
+
+  // Restock action on inventory with IndexedDB persistence
+  const handleRestock = useCallback(
+    async (skuId: string) => {
+      const updated = await repository.restockSKU(skuId, 5);
+      setAppState(updated);
+      soundEngine.playTone('open');
+      const s = updated.inventory.find((item) => item.id === skuId);
+      if (s) {
+        showToast(`Restocked +5 × ${s.name} (now ${s.stock} pcs)`);
+      }
+    },
+    [showToast]
+  );
+
+  // Review Queue Approve with IndexedDB persistence
+  const handleApproveReview = useCallback(
+    async (revId: string) => {
+      const updated = await repository.approveReview(revId);
+      setAppState(updated);
+      soundEngine.playTone('commit');
+      showToast('Approved & committed to live ledger');
+    },
+    [showToast]
+  );
+
+  // Review Queue Dismiss with IndexedDB persistence
+  const handleDismissReview = useCallback(
+    async (revId: string) => {
+      const updated = await repository.dismissReview(revId);
+      setAppState(updated);
+      showToast('Parked capture dismissed');
+    },
+    [showToast]
+  );
+
+  // Send WhatsApp bill action
+  const handleSendWhatsApp = useCallback(
+    (name: string, balance: number, phone?: string) => {
+      const url = buildWhatsAppInvoiceUrl(name, balance, undefined, phone);
+      window.open(url, '_blank');
+      showToast(
+        balance > 0
+          ? `WhatsApp bill (${formatINR(balance)}) opened for ${name}`
+          : `Zero-balance statement opened for ${name}`
+      );
+    },
+    [showToast]
+  );
+
+  // Audio Toggle
+  const handleToggleAudio = useCallback(() => {
+    const next = !audioEnabled;
+    setAudioEnabled(next);
+    soundEngine.setAudioEnabled(next);
+    showToast(next ? 'Voice replies & chimes on' : 'Muted — visual HUD only');
+  }, [audioEnabled, showToast]);
+
+  // Reset to Factory Demo State (IndexedDB + React State)
+  const handleResetState = useCallback(async () => {
+    closeLiveVoice();
+    const fresh = await repository.resetToFactoryState();
+    setAppState(fresh);
+    setLastUndoSnapshot(null);
+    setIsUndoVisible(false);
+    showToast('Reset database to factory demo state');
+  }, [closeLiveVoice, showToast]);
+
+  // Export database backup as JSON
+  const handleExportData = useCallback(() => {
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(appState, null, 2));
+    const downloadAnchor = document.createElement('a');
+    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('download', `dirty_hands_backup_${Date.now()}.json`);
+    document.body.appendChild(downloadAnchor);
+    downloadAnchor.click();
+    downloadAnchor.remove();
+    showToast('Exported ledger & inventory JSON backup');
+  }, [appState, showToast]);
+
+  // Judge Scenario Selection handler
+  const handleSelectScenario = useCallback(
+    (scenario: JudgeScenario) => {
+      if (scenario.id === 'swap-correction') {
+        handleToggleAutoDemo();
+      } else {
+        openLiveVoice('dictating');
+        setLiveCaptionHtml(`“${scenario.transcript}”`);
+        setTimeout(() => {
+          handleCustomCommand(scenario.transcript);
+        }, 800);
+      }
+    },
+    [handleToggleAutoDemo, openLiveVoice, handleCustomCommand]
+  );
+
+  // Foot-pedal (Spacebar hold / release) & Escape hotkeys
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const tag = (document.activeElement as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
-      if (e.code === 'Space' && !e.repeat && !isFootPedalPressed) {
+      if (e.code === 'Escape' && isLiveOpen) {
+        closeLiveVoice();
+        return;
+      }
+
+      if (e.code === 'Space' && !e.repeat && currentView === 'desktop') {
         e.preventDefault();
-        handlePedalDown();
-      }
-
-      if ((e.key === 'z' || e.key === 'Z') && canUndoId) {
-        handleUndo(canUndoId);
-      }
-
-      // Quick numbers for disambiguation
-      if (pendingAmbiguity && pendingAmbiguity.options) {
-        if (e.key === '1' && pendingAmbiguity.options[0]) {
-          handleDisambiguate(pendingAmbiguity.options[0].value);
-        } else if (e.key === '2' && pendingAmbiguity.options[1]) {
-          handleDisambiguate(pendingAmbiguity.options[1].value);
+        soundEngine.playFootPedal(true);
+        if (!isLiveOpen) {
+          openLiveVoice('dictating');
+        } else {
+          handleAdvanceLiveStep();
         }
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && isFootPedalPressed) {
-        e.preventDefault();
-        handlePedalUp();
+      if (e.code === 'Space') {
+        soundEngine.playFootPedal(false);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isFootPedalPressed, handlePedalDown, handlePedalUp, canUndoId, pendingAmbiguity]);
+  }, [isLiveOpen, currentView, openLiveVoice, handleAdvanceLiveStep, closeLiveVoice]);
 
-  // Main Speech Processor
-  const handleProcessSpeech = async (spokenText: string) => {
-    // Reset pedal cleanly so it is never stuck
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-
-    // Spoken Undo check
-    if (canUndoId && (spokenText.toLowerCase().includes('undo') || spokenText.toLowerCase().includes('wapas'))) {
-      handleUndo(canUndoId);
-      return;
-    }
-
-    setVoiceState('PARSING');
-    setCurrentTranscript(spokenText);
-
-    // 1. Strict JSON Extraction (Zero arithmetic, Groq LLM primary + Upgraded Local Hinglish)
-    const parsed = await extractStructuredCommand(spokenText, stock, parties);
-
-    // Never allow a ₹0 transaction to commit to Live Ledger
-    if (parsed.isZeroValue) {
-      soundEngine.playWarningPing();
-      setVoiceState('IDLE');
-
-      const zeroReviewItem: NeedsReviewItem = {
-        id: `REV-${Date.now().toString(36).toUpperCase()}`,
-        timestamp: new Date().toLocaleTimeString('en-IN'),
-        rawTranscript: spokenText,
-        reason: 'ZERO_VALUE_OR_UNRESOLVED',
-        partialData: {
-          note: 'Blocked ₹0 / empty transaction from committing to live ledger.',
-          parsed,
-        },
-      };
-
-      setNeedsReviewItems(prev => [zeroReviewItem, ...prev]);
-      return;
-    }
-
-    // 2. Just-In-Time Party Creation
-    let activeParties = [...parties];
-    let matchedParty: Party | undefined;
-
-    if (parsed.justInTimeParty && parsed.justInTimeParty.isNew) {
-      const newPartyName = parsed.justInTimeParty.name;
-      matchedParty = {
-        id: `pty-${newPartyName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString(36)}`,
-        name: newPartyName,
-        type: 'GARAGE',
-        phone: 'Counter Walk-in',
-        overdue: 0,
-        creditLimit: 10000,
-        location: 'Tier-2 Market Counter',
-        isJustInTime: true,
-      };
-      activeParties = [matchedParty, ...activeParties];
-      setParties(activeParties);
-    }
-
-    // 3. Just-In-Time Item Creation
-    let activeStock = [...stock];
-    if (parsed.justInTimeItem && parsed.justInTimeItem.isNew) {
-      const newItemName = parsed.justInTimeItem.name;
-      const newSku = `SKU-${newItemName.toUpperCase().slice(0, 4)}-${Math.floor(Math.random() * 900 + 100)}`;
-      const newStockItem: StockItem = {
-        sku: newSku,
-        name: newItemName,
-        category: 'Counter General / Consumables',
-        price: parsed.justInTimeItem.price,
-        quantity: 15,
-        minThreshold: 5,
-        aliases: [newItemName.toLowerCase()],
-        isJustInTime: true,
-      };
-
-      parsed.sales.forEach(s => {
-        if (s.rawAlias.toLowerCase().includes(newItemName.toLowerCase()) || s.isJustInTime) {
-          s.resolvedSku = newSku;
-          s.resolvedName = newItemName;
-        }
-      });
-
-      activeStock = [newStockItem, ...activeStock];
-      setStock(activeStock);
-    }
-
-    // 4. Ambiguous Item Check: "240 or 420 for Bosch filter?"
-    const hasAmbiguousItem = parsed.sales.some(s => s.rawAlias.includes('unspecified') || (!s.resolvedSku && !s.isJustInTime));
-    if (hasAmbiguousItem) {
-      setVoiceState('DISAMBIGUATING_ITEM');
-      const question = '240 or 420 for Bosch filter?';
-
-      // Bug 1 Fix: Stop dictation -> speak TTS prompt -> inside onend (+150ms buffer) start listening & ONLY THEN start countdown!
-      speechHandler.stopListening();
-      setIsTTSPlaying(true);
-      setIsClarificationListening(false);
-
-      const ambiguityData: PendingAmbiguity = {
-        type: 'ITEM',
-        question,
-        options: [
-          { label: 'Bosch Oil Filter (Standard) ₹240', value: 'BSH-OF-09', detail: 'Compact / Standard Truck SKU' },
-          { label: 'Bosch Oil Filter (Heavy Duty) ₹420', value: 'BSH-OF-42', detail: 'Multi-axle Heavy Commercial SKU' },
-        ],
-        contextData: { parsed, spokenText, activeStock, activeParties },
-        timeoutSeconds: 5,
-        secondsRemaining: 5,
-      };
-      setPendingAmbiguity(ambiguityData);
-
-      speechHandler.speak(question, () => {
-        setIsTTSPlaying(false);
-        setIsClarificationListening(true);
-
-        // Open live microphone listening for clarification response
-        speechHandler.startListening(
-          (reply) => {
-            const low = reply.toLowerCase();
-            if (low.includes('240') || low.includes('standard') || low.includes('chhoti') || low.includes('first') || low.includes('ek')) {
-              handleDisambiguate('BSH-OF-09');
-            } else if (low.includes('420') || low.includes('heavy') || low.includes('badi') || low.includes('second') || low.includes('do')) {
-              handleDisambiguate('BSH-OF-42');
-            }
-          },
-          (finalReply) => {
-            const low = finalReply.toLowerCase();
-            if (low.includes('240') || low.includes('standard')) handleDisambiguate('BSH-OF-09');
-            else if (low.includes('420') || low.includes('heavy')) handleDisambiguate('BSH-OF-42');
-          }
-        );
-
-        // ONLY THEN start the 5-second listening countdown!
-        startAmbiguityCountdown({ parsed, spokenText });
-      });
-      return;
-    }
-
-    // 5. Identity Disambiguation Check: "Suresh Auto or Suresh Kumar?"
-    const query = parsed.customerQuery.toLowerCase();
-    if (query.includes('suresh')) {
-      const matches = activeParties.filter(p => p.name.toLowerCase().includes('suresh'));
-      if (matches.length > 1) {
-        setVoiceState('DISAMBIGUATING_PARTY');
-        const question = 'Suresh Auto or Suresh Kumar?';
-
-        speechHandler.stopListening();
-        setIsTTSPlaying(true);
-        setIsClarificationListening(false);
-
-        const ambiguityData: PendingAmbiguity = {
-          type: 'PARTY',
-          question,
-          options: [
-            {
-              label: 'Suresh Auto',
-              value: 'pty-suresh-auto',
-              detail: `Overdue: ₹${matches[0].overdue.toLocaleString('en-IN')} • Fleet Garage`,
-            },
-            {
-              label: 'Suresh Kumar',
-              value: 'pty-suresh-kumar',
-              detail: `Overdue: ₹${matches[1].overdue.toLocaleString('en-IN')} • Tata Ace Owner`,
-            },
-          ],
-          contextData: { parsed, spokenText, activeStock, activeParties },
-          timeoutSeconds: 5,
-          secondsRemaining: 5,
-        };
-        setPendingAmbiguity(ambiguityData);
-
-        speechHandler.speak(question, () => {
-          setIsTTSPlaying(false);
-          setIsClarificationListening(true);
-
-          speechHandler.startListening(
-            (reply) => {
-              const low = reply.toLowerCase();
-              if (low.includes('auto') || low.includes('suresh auto') || low.includes('first') || low.includes('ek')) {
-                handleDisambiguate('pty-suresh-auto');
-              } else if (low.includes('kumar') || low.includes('suresh kumar') || low.includes('second') || low.includes('do')) {
-                handleDisambiguate('pty-suresh-kumar');
-              }
-            },
-            (finalReply) => {
-              const low = finalReply.toLowerCase();
-              if (low.includes('auto')) handleDisambiguate('pty-suresh-auto');
-              else if (low.includes('kumar')) handleDisambiguate('pty-suresh-kumar');
-            }
-          );
-
-          startAmbiguityCountdown({ parsed, spokenText });
-        });
-        return;
-      }
-    }
-
-    // Direct party match
-    if (!matchedParty) {
-      matchedParty = activeParties.find(p => p.name.toLowerCase().includes(query)) || activeParties[0];
-    }
-
-    proceedWithPartyAndMath(matchedParty, parsed, activeStock);
-  };
-
-  // 5-Second Ambiguity Countdown with Zero-Interruption Fallback
-  const startAmbiguityCountdown = (contextData: any) => {
-    if (ambiguityTimerRef.current) clearInterval(ambiguityTimerRef.current);
-    setAmbiguityCountdown(5);
-
-    ambiguityTimerRef.current = setInterval(() => {
-      setAmbiguityCountdown(prev => {
-        if (prev <= 1) {
-          clearInterval(ambiguityTimerRef.current);
-          handleAmbiguityTimeout(contextData);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-  };
-
-  const handleAmbiguityTimeout = (contextData: any) => {
-    speechHandler.stopListening();
-    setIsTTSPlaying(false);
-    setIsClarificationListening(false);
-    setPendingAmbiguity(null);
-    setVoiceState('IDLE');
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-
-    const newItem: NeedsReviewItem = {
-      id: `REV-${Date.now().toString(36).toUpperCase()}`,
-      timestamp: new Date().toLocaleTimeString('en-IN'),
-      rawTranscript: contextData.spokenText || currentTranscript,
-      reason: 'IGNORED_DISAMBIGUATION',
-      partialData: contextData.parsed,
-    };
-
-    setNeedsReviewItems(prev => [newItem, ...prev]);
-  };
-
-  const handleDisambiguate = (selectedId: string) => {
-    if (ambiguityTimerRef.current) clearInterval(ambiguityTimerRef.current);
-    speechHandler.stopListening();
-    setIsTTSPlaying(false);
-    setIsClarificationListening(false);
-
-    if (pendingAmbiguity?.type === 'PARTY') {
-      const party = parties.find(p => p.id === selectedId);
-      const parsed = pendingAmbiguity.contextData.parsed;
-      const currentStockRef = pendingAmbiguity.contextData.activeStock || stock;
-      setPendingAmbiguity(null);
-
-      if (party) {
-        proceedWithPartyAndMath(party, parsed, currentStockRef);
-      }
-    } else if (pendingAmbiguity?.type === 'ITEM') {
-      const parsed = pendingAmbiguity.contextData.parsed;
-      const currentStockRef = pendingAmbiguity.contextData.activeStock || stock;
-      const currentPartiesRef = pendingAmbiguity.contextData.activeParties || parties;
-      setPendingAmbiguity(null);
-
-      // Requirement 3: Ensure selected SKU matches Inventory column accurately!
-      parsed.sales.forEach((s: any) => {
-        if (!s.resolvedSku) {
-          s.resolvedSku = selectedId;
-          if (selectedId === 'BSH-OF-42') {
-            s.resolvedName = 'Bosch Oil Filter (Heavy Duty)';
-            s.unitPrice = 420;
-            s.total = s.resolvedQuantity * 420;
-          } else {
-            s.resolvedName = 'Bosch Oil Filter (Standard)';
-            s.unitPrice = 240;
-            s.total = s.resolvedQuantity * 240;
-          }
-        }
-      });
-
-      const party = currentPartiesRef.find((p: any) => p.name.toLowerCase().includes(parsed.customerQuery.toLowerCase())) || currentPartiesRef[0];
-      proceedWithPartyAndMath(party, parsed, currentStockRef);
-    }
-  };
-
-  // Deterministic Math and Credit Pushback
-  const proceedWithPartyAndMath = (party: Party, parsed: StrictParsedCommand, currentStockList: StockItem[]) => {
-    const math = computeDeterministicMath(parsed, currentStockList);
-
-    if (math.grossPayable === 0 && math.cashPaid === 0 && parsed.returns.length === 0 && parsed.sales.length === 0) {
-      soundEngine.playWarningPing();
-      setVoiceState('IDLE');
-      setIsFootPedalPressed(false);
-      soundEngine.playFootPedal(false);
-      const zeroReviewItem: NeedsReviewItem = {
-        id: `REV-${Date.now().toString(36).toUpperCase()}`,
-        timestamp: new Date().toLocaleTimeString('en-IN'),
-        rawTranscript: parsed.rawTranscript,
-        reason: 'ZERO_VALUE_OR_UNRESOLVED',
-        partialData: { note: 'Zero rupee calculation', parsed, math },
-      };
-      setNeedsReviewItems(prev => [zeroReviewItem, ...prev]);
-      return;
-    }
-
-    setHighlightedPartyId(party.id);
-
-    // Overdue Credit Pushback
-    if (party.overdue > 10000 && math.netUdhaar > 0) {
-      setVoiceState('AWAITING_APPROVAL');
-      setPendingCreditApproval({ party, command: parsed, math });
-
-      const promptMsg = `Heads up, ${party.name} has ₹${party.overdue.toLocaleString('en-IN')} overdue. Still approve ₹${math.netUdhaar}?`;
-
-      // Bug 1 Fix: Stop dictation -> speak TTS prompt -> inside onend (+150ms buffer) start listening & countdown
-      speechHandler.stopListening();
-      setIsTTSPlaying(true);
-      setIsClarificationListening(false);
-
-      speechHandler.speak(promptMsg, () => {
-        setIsTTSPlaying(false);
-        setIsClarificationListening(true);
-
-        speechHandler.startListening(
-          (reply) => {
-            const low = reply.toLowerCase();
-            if (low.includes('approve') || low.includes('haan') || low.includes('yes') || low.includes('theek')) {
-              handleApproveCredit();
-            } else if (low.includes('cancel') || low.includes('nahi') || low.includes('mat') || low.includes('no')) {
-              handleRejectCredit();
-            }
-          },
-          (finalReply) => {
-            const low = finalReply.toLowerCase();
-            if (low.includes('approve') || low.includes('haan')) handleApproveCredit();
-            else if (low.includes('cancel') || low.includes('nahi')) handleRejectCredit();
-          }
-        );
-
-        startCreditApprovalCountdown({ party, command: parsed, math, stockList: currentStockList });
-      });
-    } else {
-      commitTransaction(party, parsed, math, currentStockList);
-    }
-  };
-
-  const startCreditApprovalCountdown = (approvalData: any) => {
-    if (creditTimerRef.current) clearInterval(creditTimerRef.current);
-    setCreditCountdown(5);
-
-    creditTimerRef.current = setInterval(() => {
-      setCreditCountdown(prev => {
-        if (prev <= 1) {
-          clearInterval(creditTimerRef.current);
-          handleCreditTimeout(approvalData);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-  };
-
-  const handleCreditTimeout = (approvalData: any) => {
-    speechHandler.stopListening();
-    setIsTTSPlaying(false);
-    setIsClarificationListening(false);
-    setPendingCreditApproval(null);
-    setVoiceState('IDLE');
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-
-    const newItem: NeedsReviewItem = {
-      id: `REV-${Date.now().toString(36).toUpperCase()}`,
-      timestamp: new Date().toLocaleTimeString('en-IN'),
-      rawTranscript: approvalData.command.rawTranscript,
-      reason: 'IGNORED_CREDIT_PUSHBACK',
-      partialData: {
-        party: approvalData.party.name,
-        overdue: approvalData.party.overdue,
-        requestedCredit: approvalData.math.netUdhaar,
-        math: approvalData.math,
-      },
-    };
-
-    setNeedsReviewItems(prev => [newItem, ...prev]);
-  };
-
-  const handleApproveCredit = () => {
-    if (creditTimerRef.current) clearInterval(creditTimerRef.current);
-    speechHandler.stopListening();
-    setIsTTSPlaying(false);
-    setIsClarificationListening(false);
-
-    if (pendingCreditApproval) {
-      const { party, command, math } = pendingCreditApproval;
-      setPendingCreditApproval(null);
-      commitTransaction(party, command, math, stock);
-    }
-  };
-
-  const handleRejectCredit = () => {
-    if (creditTimerRef.current) clearInterval(creditTimerRef.current);
-    speechHandler.stopListening();
-    setIsTTSPlaying(false);
-    setIsClarificationListening(false);
-    setPendingCreditApproval(null);
-    setVoiceState('IDLE');
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-  };
-
-  // Atomic Commit Cascade
-  const commitTransaction = (
-    party: Party,
-    command: StrictParsedCommand,
-    math: MathBreakdown,
-    currentStockList: StockItem[]
-  ) => {
-    setVoiceState('COMMITTING');
-
-    // Requirement: Cleanly reset the pedal state back to PEDAL READY [SPACE]
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-    speechHandler.stopListening();
-
-    const newTx = createTransactionRecord(party, command, math, currentStockList);
-    soundEngine.playCommitChime();
-
-    // 1. Atomically update inventory
-    let lowStockTriggered = false;
-    setStock(prevStock => {
-      return prevStock.map(item => {
-        const changeRecord = newTx.stockChanges.find(sc => sc.sku === item.sku);
-        if (changeRecord) {
-          const newQty = item.quantity + changeRecord.change;
-          if (newQty < item.minThreshold && item.quantity >= item.minThreshold) {
-            lowStockTriggered = true;
-          }
-          return { ...item, quantity: newQty };
-        }
-        return item;
-      });
+  // Dynamic context chips for current live step
+  const liveChips = [];
+  if (liveStep === 'dictating') {
+    liveChips.push({
+      label: 'Continue to Disambiguation →',
+      onClick: () => goToLiveStep('disambiguate'),
     });
-
-    if (lowStockTriggered) {
-      setTimeout(() => soundEngine.playLowStockAlert(), 400);
-    }
-
-    // 2. Atomically update party's overdue udhaar
-    setParties(prevParties => {
-      return prevParties.map(p => {
-        if (p.id === party.id) {
-          return { ...p, overdue: p.overdue + math.netUdhaar };
-        }
-        return p;
-      });
+  } else if (liveStep === 'disambiguate') {
+    liveChips.push({
+      label: 'Suresh Auto',
+      meta: '₹14,200 overdue',
+      metaTone: 'amber' as const,
+      onClick: () => goToLiveStep('pushback'),
     });
-
-    // 3. Update drawer cash immediately
-    if (math.cashPaid > 0) {
-      setTodayCash(prev => prev + math.cashPaid);
-    }
-
-    // 4. Push to transaction ledger
-    setTransactions(prev => [newTx, ...prev]);
-
-    // 5. Activate 10-Second Undo Banner
-    setCanUndoId(newTx.id);
-    startUndoCountdown(newTx.id);
-
-    setTimeout(() => {
-      setVoiceState('IDLE');
-      setHighlightedPartyId(undefined);
-    }, 700);
-  };
-
-  const startUndoCountdown = (txId: string) => {
-    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
-    setUndoCountdown(10);
-
-    undoTimerRef.current = setInterval(() => {
-      setUndoCountdown(prev => {
-        if (prev <= 1) {
-          clearInterval(undoTimerRef.current);
-          setCanUndoId(null);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-  };
-
-  const handleUndo = (txId: string) => {
-    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
-    setCanUndoId(null);
-
-    const txToUndo = transactions.find(t => t.id === txId);
-    if (!txToUndo || txToUndo.status === 'UNDONE') return;
-
-    soundEngine.playUndo();
-
-    // Clean reset pedal state
-    setIsFootPedalPressed(false);
-    soundEngine.playFootPedal(false);
-
-    // 1. Rollback stock
-    setStock(prevStock => {
-      return prevStock.map(item => {
-        const changeRecord = txToUndo.stockChanges.find(sc => sc.sku === item.sku);
-        if (changeRecord) {
-          return { ...item, quantity: item.quantity - changeRecord.change };
-        }
-        return item;
-      });
+    liveChips.push({
+      label: 'Suresh Kumar',
+      meta: '₹0 due',
+      metaTone: 'emerald' as const,
+      onClick: () => commitSureshDemo('suresh-kumar'),
     });
-
-    // 2. Rollback party udhaar
-    setParties(prevParties => {
-      return prevParties.map(p => {
-        if (p.id === txToUndo.partyId) {
-          return { ...p, overdue: p.overdue - txToUndo.math.netUdhaar };
-        }
-        return p;
-      });
+  } else if (liveStep === 'pushback') {
+    liveChips.push({
+      label: '“Haan, Approve”',
+      isPrimaryAmber: true,
+      onClick: () => commitSureshDemo('suresh-auto'),
     });
-
-    // 3. Rollback cash
-    if (txToUndo.cashLogged > 0) {
-      setTodayCash(prev => prev - txToUndo.cashLogged);
-    }
-
-    setTransactions(prev =>
-      prev.map(t => (t.id === txId ? { ...t, status: 'UNDONE', undoneAt: new Date().toLocaleTimeString('en-IN') } : t))
-    );
-  };
-
-  // Simulates realistic voice streaming
-  const handleRunScenario = (spokenText: string) => {
-    soundEngine.playFootPedal(true);
-    setIsFootPedalPressed(true);
-    setVoiceState('LISTENING');
-    setCurrentTranscript('');
-    setInterimTranscript('');
-    setSilenceProgress(0);
-
-    const words = spokenText.split(' ');
-    let currentWordIndex = 0;
-    let accumulated = '';
-
-    if (typingTimerRef.current) clearInterval(typingTimerRef.current);
-
-    typingTimerRef.current = setInterval(() => {
-      if (currentWordIndex < words.length) {
-        accumulated += (currentWordIndex === 0 ? '' : ' ') + words[currentWordIndex];
-        setInterimTranscript(accumulated);
-        currentWordIndex++;
-      } else {
-        clearInterval(typingTimerRef.current);
-        soundEngine.playFootPedal(false);
-        setIsFootPedalPressed(false);
-        setCurrentTranscript(accumulated);
-        setInterimTranscript('');
-
-        let progress = 0;
-        const progressInterval = setInterval(() => {
-          progress += 10;
-          setSilenceProgress(progress);
-          if (progress >= 100) {
-            clearInterval(progressInterval);
-            setSilenceProgress(0);
-            handleProcessSpeech(accumulated);
-          }
-        }, 120);
-      }
-    }, 110);
-  };
-
-  const handleResolveNeedsReviewItem = (item: NeedsReviewItem) => {
-    setIsReviewDrawerOpen(false);
-    handleProcessSpeech(item.rawTranscript);
-    setNeedsReviewItems(prev => prev.filter(i => i.id !== item.id));
-  };
-
-  const handleClearNeedsReviewItem = (id: string) => {
-    setNeedsReviewItems(prev => prev.filter(i => i.id !== id));
-  };
+    liveChips.push({
+      label: 'Park in Review',
+      onClick: parkSureshInReview,
+    });
+    liveChips.push({
+      label: 'Cancel',
+      onClick: closeLiveVoice,
+    });
+  }
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-[#09090B] text-zinc-100 flex flex-col font-sans select-none relative">
-      
-      {/* 1. Fixed Top KPI Bar */}
-      <AmbientHUDHeader
-        todayCash={todayCash}
-        totalUdhaar={totalUdhaar}
-        lowStockCount={lowStockCount}
-        isFootPedalPressed={isFootPedalPressed}
-        needsReviewCount={needsReviewItems.length}
-        onOpenNeedsReview={() => setIsReviewDrawerOpen(true)}
-        isMuted={isMuted}
-        onToggleMute={() => {
-          const next = !isMuted;
-          setIsMuted(next);
-          soundEngine.setMuted(next);
+    <div className="relative min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] transition-colors duration-300">
+      {/* Top Studio Switcher Bar */}
+      <StudioBar
+        currentView={currentView}
+        onViewChange={(view) => {
+          setCurrentView(view);
+          if (view === 'mobile') closeLiveVoice();
         }}
-        voiceStatus={voiceState}
+        isDemoRunning={isDemoRunning}
+        onToggleDemo={handleToggleAutoDemo}
+        onOpenScenarios={() => setIsScenariosOpen(true)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
       />
 
-      {/* 2. Middle 3 Independently Scrollable Columns with Zero Layout Collision */}
-      <main className="flex-1 min-h-0 w-full max-w-[1720px] mx-auto px-6 py-3 flex flex-col overflow-hidden">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 h-full min-h-0 overflow-hidden">
-          
-          {/* Column 1: Live Ledger & Swaps */}
-          <LiveLedgerColumn
-            transactions={transactions}
-            onUndo={handleUndo}
-            canUndoId={canUndoId}
-            undoCountdown={undoCountdown}
-          />
+      {/* VIEW 1: DESKTOP COUNTER OS */}
+      <div
+        id="desktop-view"
+        className={`desktop-shell ${currentView !== 'desktop' ? 'hidden' : ''}`}
+      >
+        {/* Ultra-slim 64px Monochrome Navigation Rail */}
+        <NavRail
+          currentScreen={currentScreen}
+          onScreenChange={setCurrentScreen}
+          reviewCount={appState.reviews.length}
+          audioEnabled={audioEnabled}
+          onToggleAudio={handleToggleAudio}
+          onResetState={handleResetState}
+        />
 
-          {/* Column 2: Parties & Udhaar Khata */}
-          <PartiesColumn
-            parties={parties}
-            highlightedPartyId={highlightedPartyId}
-            onSelectParty={p => {
-              handleRunScenario(`${p.name} ko 2 Dayco belt de do, jama zero baki udhaar.`);
-            }}
-          />
+        {/* Main Desktop Workspace Area */}
+        <main className="workspace">
+          {currentScreen === 'counter' && (
+            <CounterScreen
+              cash={appState.cash}
+              udhaar={appState.udhaar}
+              cashCount={appState.cashCount}
+              inventory={appState.inventory}
+              parties={appState.parties}
+              stream={appState.stream}
+              onNavigateScreen={setCurrentScreen}
+              onPrintReceipt={(tx) => setReceiptToPrint(tx)}
+            />
+          )}
 
-          {/* Column 3: Inventory & Low Stock Alerts (Auto-Sorted with <5 Pinned) */}
-          <InventoryColumn
-            stock={stock}
-            highlightedSku={highlightedSku}
-            onSelectSku={sku => {
-              const item = stock.find(s => s.sku === sku);
-              if (item) {
-                handleRunScenario(`Ramesh Motors took 1 ${item.name}, paid cash.`);
-              }
-            }}
-          />
+          {currentScreen === 'inventory' && (
+            <InventoryScreen
+              inventory={appState.inventory}
+              onRestock={handleRestock}
+            />
+          )}
 
-        </div>
-      </main>
+          {currentScreen === 'parties' && (
+            <PartiesScreen
+              parties={appState.parties}
+              onSendWhatsApp={handleSendWhatsApp}
+            />
+          )}
 
-      {/* 3. Anchored Bottom Voice Dock (With Centerpiece 68px Audio-Reactive Orb + Floating Command Pill) */}
-      <AudioOrb
-        voiceState={voiceState}
-        isFootPedalPressed={isFootPedalPressed}
-        onPedalDown={handlePedalDown}
-        onPedalUp={handlePedalUp}
-        currentTranscript={currentTranscript}
-        interimTranscript={interimTranscript}
-        onTriggerSpecDemo={() => {
-          handleRunScenario(
-            'Arre, Suresh returned the 14-inch JAI patta, swap with 16-inch, add 2 Bosch oil filters—nahi wait, 3—he paid 500 cash, put the rest on udhaar.'
-          );
-        }}
-        onTriggerManojDemo={() => {
-          handleRunScenario(
-            'Suna bhai aapane Manoj ne 16 inch Jay Patta ek aur do boss oil filter liya, 500 diya baki udhar.'
-          );
-        }}
-        onTriggerShriHariDemo={() => {
-          handleRunScenario(
-            'Shri Hari Ne ₹40 ki dibbi Lekar Gaya Udhar per'
-          );
-        }}
-        silenceProgress={silenceProgress}
-      />
+          {currentScreen === 'review' && (
+            <ReviewScreen
+              reviews={appState.reviews}
+              onApproveReview={handleApproveReview}
+              onDismissReview={handleDismissReview}
+            />
+          )}
+        </main>
+      </div>
 
-      {/* 5-Second Identity / Item Disambiguation Modal (TTS Synced + Live Pulsing Mic) */}
-      <DisambiguationModal
-        ambiguity={pendingAmbiguity}
-        onSelectOption={handleDisambiguate}
-        onCancel={() => {
-          if (ambiguityTimerRef.current) clearInterval(ambiguityTimerRef.current);
-          handleAmbiguityTimeout(pendingAmbiguity?.contextData);
-        }}
-        secondsRemaining={ambiguityCountdown}
-        isListeningActive={isClarificationListening}
-        isTTSPlaying={isTTSPlaying}
-      />
-
-      {/* Non-Blocking Full-Screen Amber Edge Glow & Credit Pushback Banner (TTS Synced + Live Pulsing Mic) */}
-      {pendingCreditApproval && (
-        <CreditWarningBanner
-          partyName={pendingCreditApproval.party.name}
-          overdueAmount={pendingCreditApproval.party.overdue}
-          creditAmount={pendingCreditApproval.math.netUdhaar}
-          secondsRemaining={creditCountdown}
-          isListeningActive={isClarificationListening}
-          isTTSPlaying={isTTSPlaying}
-          onApprove={handleApproveCredit}
-          onReject={handleRejectCredit}
+      {/* VIEW 2: MOBILE APP STUDIO SHOWCASE (2 SYNCHRONIZED TITANIUM PHONES) */}
+      {currentView === 'mobile' && (
+        <MobileGallery
+          appState={appState}
+          phone2State={phone2State}
+          onSetPhone2State={setPhone2State}
+          onCyclePhone2State={() => {
+            const states: Phone2VoiceState[] = ['listening', 'disambiguate', 'warning'];
+            const next = states[(states.indexOf(phone2State) + 1) % states.length];
+            setPhone2State(next);
+          }}
+          onApproveReview={handleApproveReview}
+          onDismissReview={handleDismissReview}
+          mobMiniCanvasRef={mobMiniCanvasRef}
+          mobSheetCanvasRef={mobSheetCanvasRef}
+          p2CanvasRef={p2CanvasRef}
+          onCommitMobileDemo={() => commitSureshDemo('suresh-auto')}
         />
       )}
 
-      {/* Amber Needs Review Drawer (Zero-Interruption Fallback) */}
-      <NeedsReviewDrawer
-        isOpen={isReviewDrawerOpen}
-        onClose={() => setIsReviewDrawerOpen(false)}
-        items={needsReviewItems}
-        onResolveItem={handleResolveNeedsReviewItem}
-        onClearItem={handleClearNeedsReviewItem}
+      {/* Floating Top-Center Undo Pill */}
+      <UndoPill
+        isVisible={isUndoVisible}
+        secondsLeft={undoSeconds}
+        onUndo={handleUndo}
       />
 
+      {/* Resting Bottom Floating Horizon Pill (44px Fluid Canvas Orb) */}
+      {currentView === 'desktop' && (
+        <FloatingHorizonPill
+          isVisible={!isLiveOpen}
+          restingCanvasRef={restingCanvasRef}
+          onClick={() => openLiveVoice('dictating')}
+        />
+      )}
+
+      {/* GEMINI LIVE IMMERSIVE VOICE OVERLAY (DESKTOP) */}
+      <GeminiLiveOverlay
+        isOpen={isLiveOpen}
+        liveStep={liveStep}
+        captionHtml={liveCaptionHtml}
+        kickerText={liveKickerText}
+        mathStripHtml={liveMathStripHtml}
+        chips={liveChips}
+        timerHint={liveTimerHint}
+        realMicActive={realMicActive}
+        isListeningRingActive={isListeningRingActive}
+        ringProgressFraction={ringProgressFraction}
+        ringColorHex={ringColorHex}
+        heroCanvasRef={heroCanvasRef}
+        onClose={closeLiveVoice}
+        onAdvanceStep={handleAdvanceLiveStep}
+        onToggleRealMic={handleToggleRealMic}
+        onSubmitCustomCommand={handleCustomCommand}
+      />
+
+      {/* Judge Scenario Drawer Modal */}
+      <ScenarioDrawer
+        isOpen={isScenariosOpen}
+        onClose={() => setIsScenariosOpen(false)}
+        onSelectScenario={handleSelectScenario}
+      />
+
+      {/* Settings Modal (Groq Key, DB Status, Export & Factory Reset) */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        onResetFactoryData={handleResetState}
+        onExportData={handleExportData}
+      />
+
+      {/* Printable Thermal Receipt Modal */}
+      <ReceiptModal
+        transaction={receiptToPrint}
+        onClose={() => setReceiptToPrint(null)}
+      />
+
+      {/* Minimal Toast Feedback */}
+      <Toast message={toastMessage} />
     </div>
   );
 };
+
+export const App: React.FC = () => {
+  return (
+    <ThemeProvider>
+      <MainApp />
+    </ThemeProvider>
+  );
+};
+
 export default App;

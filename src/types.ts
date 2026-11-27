@@ -1,27 +1,93 @@
 export type IntentType = 'RETURN' | 'SWAP' | 'SALE' | 'PAYMENT' | 'CREDIT';
 
-export interface Party {
+export type StudioView = 'desktop' | 'mobile';
+export type ScreenType = 'counter' | 'inventory' | 'parties' | 'review';
+export type MobileTab = 'counter' | 'stock' | 'parties' | 'review';
+export type LiveStep = 'idle' | 'dictating' | 'disambiguate' | 'pushback' | 'commit';
+export type Phone2VoiceState = 'listening' | 'disambiguate' | 'warning';
+export type OrbPalette = 'cool' | 'amber' | 'emerald';
+
+export type VoiceState = 
+  | 'IDLE'
+  | 'LISTENING'
+  | 'PARSING'
+  | 'DISAMBIGUATING_PARTY'
+  | 'DISAMBIGUATING_ITEM'
+  | 'AWAITING_APPROVAL'
+  | 'COMMITTING'
+  | 'REVIEW_PARKED';
+
+export interface InventorySKU {
+  id: string;
+  code: string;
+  sku?: string;
+  name: string;
+  hi: string;
+  hindiName?: string;
+  category: string;
+  rate: number;
+  price?: number;
+  stock: number;
+  quantity?: number;
+  max: number;
+  minThreshold?: number;
+  aliases?: string[];
+  isJustInTime?: boolean;
+}
+
+export interface PartyAccount {
   id: string;
   name: string;
-  type: 'GARAGE' | 'FLEET' | 'INDIVIDUAL';
+  balance: number;
+  overdue?: number;
+  limit: number;
+  creditLimit?: number;
+  overdueDays: number;
   phone?: string;
-  overdue: number;
-  creditLimit: number;
   location?: string;
+  type?: 'GARAGE' | 'FLEET' | 'INDIVIDUAL';
   isHighRisk?: boolean;
   isJustInTime?: boolean;
 }
 
-export interface StockItem {
-  sku: string;
-  name: string;
-  hindiName?: string;
-  category: string;
-  price: number;
-  quantity: number;
-  minThreshold: number;
-  aliases: string[];
-  isJustInTime?: boolean;
+export type Party = PartyAccount;
+export type StockItem = InventorySKU;
+
+export interface StreamReceiptLine {
+  label: string;
+  value: string;
+  tone?: 'emerald' | 'amber' | 'primary';
+}
+
+export interface StreamTransaction {
+  id: string;
+  party: string;
+  time: string;
+  summary: string;
+  cashDelta: number;
+  udhaarDelta: number;
+  fresh?: boolean;
+  lines: StreamReceiptLine[];
+  totalLabel: string;
+  totalValue: string;
+  totalTone: 'emerald' | 'amber';
+  transcript: string;
+  json: Record<string, any>;
+}
+
+export interface ReviewQueueItem {
+  id: string;
+  time: string;
+  reason: string;
+  quoteHtml: string;
+  rawTranscript: string;
+  partyId: string;
+  partyName: string;
+  skuId: string;
+  skuName: string;
+  qty: number;
+  rate: number;
+  cashPaid: number;
 }
 
 export interface ExtractedReturnItem {
@@ -90,13 +156,13 @@ export interface ItemizedCalculationLine {
 }
 
 export interface MathBreakdown {
-  swapCredit: number; // e.g. -₹1,800
-  swapCharge: number; // e.g. +₹2,200
-  swapDelta: number;  // e.g. +₹400
-  additionalSalesTotal: number; // e.g. 3 * 240 = 720
-  grossPayable: number; // 400 + 720 = 1120
-  cashPaid: number; // -500
-  netUdhaar: number; // +620
+  swapCredit: number;
+  swapCharge: number;
+  swapDelta: number;
+  additionalSalesTotal: number;
+  grossPayable: number;
+  cashPaid: number;
+  netUdhaar: number;
   itemizedLines: ItemizedCalculationLine[];
 }
 
@@ -111,7 +177,7 @@ export interface TransactionRecord {
   stockChanges: {
     sku: string;
     name: string;
-    change: number; // positive for returned (+1), negative for sold (-1, -3)
+    change: number;
     newQty: number;
   }[];
   partyUdhaarBefore: number;
@@ -120,16 +186,6 @@ export interface TransactionRecord {
   status: 'COMMITTED' | 'UNDONE';
   undoneAt?: string;
 }
-
-export type VoiceState = 
-  | 'IDLE'
-  | 'LISTENING'            // Foot pedal active / orb pulsing Cyan
-  | 'PARSING'              // LLM strict extraction (Groq / Smart Local)
-  | 'DISAMBIGUATING_PARTY'  // "Suresh Auto or Suresh Kumar?"
-  | 'DISAMBIGUATING_ITEM'   // "240 or 420 for Bosch filter?"
-  | 'AWAITING_APPROVAL'     // "Heads up, Suresh Auto has ₹14,200 overdue. Still approve ₹620?"
-  | 'COMMITTING'           // 600ms cascade
-  | 'REVIEW_PARKED';       // Parked to Needs Review drawer
 
 export interface PendingAmbiguity {
   type: 'PARTY' | 'ITEM' | 'CREDIT_WARNING';
@@ -146,4 +202,14 @@ export interface NeedsReviewItem {
   rawTranscript: string;
   reason: 'ZERO_VALUE_OR_UNRESOLVED' | 'IGNORED_DISAMBIGUATION' | 'IGNORED_CREDIT_PUSHBACK' | 'UNRESOLVED_ALIAS';
   partialData: any;
+}
+
+export interface AppState {
+  cash: number;
+  udhaar: number;
+  cashCount: number;
+  inventory: InventorySKU[];
+  parties: PartyAccount[];
+  stream: StreamTransaction[];
+  reviews: ReviewQueueItem[];
 }

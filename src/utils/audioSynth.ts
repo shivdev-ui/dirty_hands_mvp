@@ -1,7 +1,8 @@
-// Web Audio API Synthesizer for tactile shop-counter sound effects
-class SoundEngine {
+// Web Audio API Synthesizer & Speech Handler for Dirty-Hands Counter OS
+
+class AudioEngine {
   private ctx: AudioContext | null = null;
-  private isMuted: boolean = false;
+  private audioEnabled: boolean = true;
 
   private getContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -17,166 +18,139 @@ class SoundEngine {
     return this.ctx;
   }
 
-  public setMuted(muted: boolean) {
-    this.isMuted = muted;
+  public setAudioEnabled(enabled: boolean) {
+    this.audioEnabled = enabled;
+    if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
   }
 
-  public getMuted(): boolean {
-    return this.isMuted;
+  public getAudioEnabled(): boolean {
+    return this.audioEnabled;
   }
 
-  // Heavy counter foot pedal microswitch click
-  public playFootPedal(isDown: boolean) {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const filter = ctx.createBiquadFilter();
-
-    filter.type = 'bandpass';
-    filter.frequency.value = isDown ? 380 : 540;
-    filter.Q.value = 4.0;
-
-    osc.type = isDown ? 'square' : 'triangle';
-    osc.frequency.setValueAtTime(isDown ? 180 : 280, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(40, ctx.currentTime + 0.04);
-
-    gain.gain.setValueAtTime(0.25, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start();
-    osc.stop(ctx.currentTime + 0.055);
-  }
-
-  // Crisp, soft harmonic chime on ledger commit
-  public playCommitChime() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    // Rich dual-tone chime (E5 and B5 harmonic)
-    const tones = [659.25, 987.77, 1318.51];
-    tones.forEach((freq, idx) => {
+  public playTone(kind: 'open' | 'warn' | 'commit') {
+    if (!this.audioEnabled) return;
+    try {
+      const ctx = this.getContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.06);
-
-      const startTime = ctx.currentTime + idx * 0.06;
-      gain.gain.setValueAtTime(0.18, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.65);
-
       osc.connect(gain);
       gain.connect(ctx.destination);
 
-      osc.start(startTime);
-      osc.stop(startTime + 0.7);
-    });
+      if (kind === 'open') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(440, now);
+        osc.frequency.exponentialRampToValueAtTime(660, now + 0.14);
+        gain.gain.setValueAtTime(0.05, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+        osc.start(now);
+        osc.stop(now + 0.23);
+      } else if (kind === 'warn') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(390, now + 0.16);
+        gain.gain.setValueAtTime(0.055, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+        osc.start(now);
+        osc.stop(now + 0.26);
+      } else if (kind === 'commit') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(523.25, now);
+        osc.frequency.setValueAtTime(783.99, now + 0.08);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+        osc.start(now);
+        osc.stop(now + 0.35);
+      }
+    } catch (_) {}
   }
 
-  // Amber warning double-ping for overdue credit pushback
   public playWarningPing() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
+    this.playTone('warn');
+  }
 
-    const notes = [440, 554.37]; // A4 -> C#5 alert
-    notes.forEach((freq, idx) => {
+  public playCommitChime() {
+    this.playTone('commit');
+  }
+
+  public playTick() {
+    if (!this.audioEnabled) return;
+    try {
+      const ctx = this.getContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.12);
-
-      const startTime = ctx.currentTime + idx * 0.12;
-      gain.gain.setValueAtTime(0.2, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.35);
-
       osc.connect(gain);
       gain.connect(ctx.destination);
-
-      osc.start(startTime);
-      osc.stop(startTime + 0.4);
-    });
-  }
-
-  // 5-second countdown tick
-  public playTick(urgent: boolean = false) {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(urgent ? 880 : 520, ctx.currentTime);
-
-    gain.gain.setValueAtTime(urgent ? 0.12 : 0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start();
-    osc.stop(ctx.currentTime + 0.055);
-  }
-
-  // Descending reverse chime for Undo
-  public playUndo() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
-
-    const tones = [987.77, 659.25, 440];
-    tones.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.07);
-
-      const startTime = ctx.currentTime + idx * 0.07;
-      gain.gain.setValueAtTime(0.15, startTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.4);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start(startTime);
-      osc.stop(startTime + 0.45);
-    });
+      osc.frequency.setValueAtTime(800, now);
+      gain.gain.setValueAtTime(0.015, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.03);
+      osc.start(now);
+      osc.stop(now + 0.035);
+    } catch (_) {}
   }
 
-  // Critical red low-stock alert chirp
-  public playLowStockAlert() {
-    if (this.isMuted) return;
-    const ctx = this.getContext();
-    if (!ctx) return;
+  public playFootPedal(isDown: boolean) {
+    if (!this.audioEnabled) return;
+    try {
+      const ctx = this.getContext();
+      if (!ctx) return;
 
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
 
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(320, ctx.currentTime);
-    osc.frequency.linearRampToValueAtTime(260, ctx.currentTime + 0.15);
+      filter.type = 'bandpass';
+      filter.frequency.value = isDown ? 380 : 540;
+      filter.Q.value = 4.0;
 
-    gain.gain.setValueAtTime(0.12, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+      osc.type = isDown ? 'square' : 'triangle';
+      osc.frequency.setValueAtTime(isDown ? 180 : 280, ctx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(40, ctx.currentTime + 0.04);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
 
-    osc.start();
-    osc.stop(ctx.currentTime + 0.22);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start();
+      osc.stop(ctx.currentTime + 0.055);
+    } catch (_) {}
+  }
+
+  public speakPrompt(text: string, onDone?: () => void) {
+    if (!this.audioEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      if (onDone) setTimeout(onDone, 350);
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'en-IN';
+      u.rate = 1.04;
+      let doneCalled = false;
+      const finish = () => {
+        if (doneCalled) return;
+        doneCalled = true;
+        if (onDone) onDone();
+      };
+      u.onend = () => setTimeout(finish, 120);
+      u.onerror = finish;
+      window.speechSynthesis.speak(u);
+      setTimeout(finish, 3200);
+    } catch (_) {
+      if (onDone) onDone();
+    }
   }
 }
 
-export const soundEngine = new SoundEngine();
+export const soundEngine = new AudioEngine();
