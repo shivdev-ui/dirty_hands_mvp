@@ -45,6 +45,9 @@ const MainApp: React.FC = () => {
   // Application State backed by IndexedDB
   const [appState, setAppState] = useState<AppState>(getInitialAppState);
   const [lastUndoSnapshot, setLastUndoSnapshot] = useState<AppState | null>(null);
+  const lastUndoSnapshotRef = useRef<AppState | null>(null);
+  const [liveTranscript, setLiveTranscript] = useState<string>('');
+  const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
 
   // View & Screen Navigation State
   const [currentView, setCurrentView] = useState<StudioView>('desktop');
@@ -264,36 +267,48 @@ const MainApp: React.FC = () => {
     [closeLiveVoice, showToast]
   );
 
-  // Trigger 10-second Undo pill
+  // Undo transaction atomically with IndexedDB restoration
+  const handleUndo = useCallback(async () => {
+    const target = lastUndoSnapshotRef.current || lastUndoSnapshot;
+    if (!target) return;
+
+    speechHandler.stopListening();
+    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
+
+    const restored = await repository.restoreSnapshot(target);
+    setAppState(restored);
+    setLastUndoSnapshot(null);
+    lastUndoSnapshotRef.current = null;
+    setIsUndoVisible(false);
+    soundEngine.playTone('open');
+    showToast('Reversed all cash, udhaar & stock changes atomically');
+  }, [lastUndoSnapshot, showToast]);
+
+  // Trigger 10-second Undo pill with active spoken listener
   const showUndoBanner = useCallback(() => {
     setIsUndoVisible(true);
     setUndoSeconds(10);
     if (undoTimerRef.current) clearInterval(undoTimerRef.current);
 
+    // Auto-listen for spoken "Undo", "Wapas", "Cancel", "Ruko"
+    speechHandler.startUndoListener(() => {
+      handleUndo();
+    });
+
     undoTimerRef.current = setInterval(() => {
       setUndoSeconds((prev) => {
         if (prev <= 1) {
           clearInterval(undoTimerRef.current);
+          speechHandler.stopListening();
           setIsUndoVisible(false);
           setLastUndoSnapshot(null);
+          lastUndoSnapshotRef.current = null;
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
-  }, []);
-
-  // Undo transaction atomically with IndexedDB restoration
-  const handleUndo = useCallback(async () => {
-    if (!lastUndoSnapshot) return;
-    const restored = await repository.restoreSnapshot(lastUndoSnapshot);
-    setAppState(restored);
-    setLastUndoSnapshot(null);
-    setIsUndoVisible(false);
-    if (undoTimerRef.current) clearInterval(undoTimerRef.current);
-    soundEngine.playTone('open');
-    showToast('Reversed all cash, udhaar & stock changes atomically');
-  }, [lastUndoSnapshot, showToast]);
+  }, [handleUndo]);
 
   // Commit transaction atomically to IndexedDB with explicit itemized calculation
   const commitTransactionAtomic = useCallback(
@@ -308,7 +323,9 @@ const MainApp: React.FC = () => {
       orbsRef.current.hero?.setMode('emerald', 0.95);
       soundEngine.playTone('commit');
 
-      setLastUndoSnapshot(JSON.parse(JSON.stringify(appState)));
+      const snapshotCopy = JSON.parse(JSON.stringify(appState));
+      setLastUndoSnapshot(snapshotCopy);
+      lastUndoSnapshotRef.current = snapshotCopy;
 
       const lines: StreamReceiptLine[] = math.itemizedLines.map((l: ItemizedCalculationLine) => ({
         label: l.label,
@@ -569,54 +586,47 @@ const MainApp: React.FC = () => {
     [appState.inventory, appState.parties, parkInReview, proceedWithMatchedParty, startListenRing, stopListenRing]
   );
 
+  // Language toggle for speech recognition (en-IN Hinglish vs hi-IN Hindi)
+  const handleToggleSpeechLang = useCallback(() => {
+    setSpeechLang((prev) => {
+      const next = prev === 'en-IN' ? 'hi-IN' : 'en-IN';
+      speechHandler.setLanguage(next);
+      showToast(`Language set to: ${next === 'hi-IN' ? 'Hindi (हिन्दी)' : 'Hinglish (en-IN)'}`);
+      return next;
+    });
+  }, [showToast]);
+
   // START REAL LIVE VOICE DICTATION (ZERO HARDCODED TOKENS)
   const startLiveVoiceSession = useCallback(async () => {
     if (currentView !== 'desktop') setCurrentView('desktop');
     setIsLiveOpen(true);
     setIsDemoRunning(false);
     setLiveStep('dictating');
+    setLiveTranscript('');
     orbsRef.current.hero?.setMode('cool', 0.82);
     soundEngine.playTone('open');
 
-    setLiveKickerText('Live Microphone Active · Speak in Hinglish');
+    setLiveKickerText('Live Microphone Active · Speak in Hinglish or Hindi');
     setLiveCaptionHtml('“Listening… speak counter command in Hindi or English”');
     setLiveMathStripHtml(null);
     setLiveTimerHint('Mic open · Fluid orb reacts to your voice · 1.2s pause auto-submits');
 
-    // 1. Initialize Web Audio API for real microphone analyser
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      micStreamRef.current = stream;
-
-      const AC = window.AudioContext || (window as any).webkitAudioContext;
-      const ctx = new AC();
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      src.connect(analyser);
-
-      micAnalyserRef.current = analyser;
-      micDataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
-      setRealMicActive(true);
-    } catch (err) {
-      console.warn('Microphone stream error:', err);
-      showToast('Microphone not available — you can type or use live demo');
-    }
-
-    // 2. Start Web Speech Recognition with live interim rendering
+    // 1. Start Web Speech Recognition immediately (zero lag, no awaiting)
     speechHandler.startListening(
       (interimText) => {
+        setLiveTranscript(interimText);
         setLiveKickerText('Wispr Flow Streaming…');
         const highlighted = interimText
           .replace(
             /\b(\d+|ek|do|teen|chaar|paanch)\s*[-—,]?\s*(nahi|wait|matlab)\s*(\d+|ek|do|teen|chaar|paanch)\b/gi,
             '<span class="entity-strike">$1</span> <span class="entity-bold">$3</span>'
           )
-          .replace(/\b(cash|jama|diya)\b/gi, '<span class="entity-cash">$1</span>')
-          .replace(/\b(udhaar|udhar|baki)\b/gi, '<span class="entity-udhaar">$1</span>');
+          .replace(/\b(cash|jama|diya|रुपये|रोकड़)\b/gi, '<span class="entity-cash">$1</span>')
+          .replace(/\b(udhaar|udhar|baki|उधार|खाता|बाकी)\b/gi, '<span class="entity-udhaar">$1</span>');
         setLiveCaptionHtml(`“${highlighted}”`);
       },
       (finalText) => {
+        setLiveTranscript(finalText);
         stopLiveVoiceSession();
         setLiveKickerText('Parsing with Groq / Hinglish Engine…');
         handleCustomCommand(finalText);
@@ -626,6 +636,28 @@ const MainApp: React.FC = () => {
         setLiveKickerText(errorMsg);
       }
     );
+
+    // 2. Initialize Web Audio visualizer stream in background (without blocking speech)
+    if (navigator.mediaDevices?.getUserMedia) {
+      navigator.mediaDevices
+        .getUserMedia({ audio: true })
+        .then((stream) => {
+          micStreamRef.current = stream;
+          const AC = window.AudioContext || (window as any).webkitAudioContext;
+          const ctx = new AC();
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 128;
+          src.connect(analyser);
+
+          micAnalyserRef.current = analyser;
+          micDataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
+          setRealMicActive(true);
+        })
+        .catch((err) => {
+          console.warn('Microphone visualizer stream notice:', err);
+        });
+    }
   }, [currentView, showToast, stopLiveVoiceSession, handleCustomCommand]);
 
   // Toggle real mic on/off inside overlay
@@ -778,7 +810,9 @@ const MainApp: React.FC = () => {
       soundEngine.playTone('commit');
 
       const partyName = targetPartyId === 'suresh-auto' ? 'Suresh Auto' : 'Suresh Kumar';
-      setLastUndoSnapshot(JSON.parse(JSON.stringify(appState)));
+      const snapshotCopy = JSON.parse(JSON.stringify(appState));
+      setLastUndoSnapshot(snapshotCopy);
+      lastUndoSnapshotRef.current = snapshotCopy;
 
       const newTx: StreamTransaction = {
         id: 'TXN-403',
@@ -964,9 +998,22 @@ const MainApp: React.FC = () => {
     [handleToggleAutoDemo, handleCustomCommand]
   );
 
-  // Foot-pedal (Spacebar hold / release) & Escape hotkeys
+  // Foot-pedal (Spacebar hold / release), Undo & Escape hotkeys
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // If 10-second Undo pill is visible, Space, U, or Ctrl+Z triggers Undo immediately!
+      if (isUndoVisible) {
+        if (
+          e.code === 'Space' ||
+          e.code === 'KeyU' ||
+          (e.code === 'KeyZ' && (e.ctrlKey || e.metaKey))
+        ) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+      }
+
       const tag = (document.activeElement as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
@@ -998,7 +1045,7 @@ const MainApp: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isLiveOpen, currentView, startLiveVoiceSession, handleAdvanceLiveStep, closeLiveVoice]);
+  }, [isLiveOpen, isUndoVisible, currentView, startLiveVoiceSession, handleAdvanceLiveStep, closeLiveVoice, handleUndo]);
 
   // Dynamic context chips for current live step
   const liveChips = [];
@@ -1188,6 +1235,9 @@ const MainApp: React.FC = () => {
         ringProgressFraction={ringProgressFraction}
         ringColorHex={ringColorHex}
         heroCanvasRef={heroCanvasRef}
+        liveTranscript={liveTranscript}
+        speechLang={speechLang}
+        onToggleSpeechLang={handleToggleSpeechLang}
         onClose={closeLiveVoice}
         onAdvanceStep={handleAdvanceLiveStep}
         onToggleRealMic={handleToggleRealMic}

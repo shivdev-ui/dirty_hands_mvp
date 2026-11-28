@@ -22,6 +22,9 @@ interface GeminiLiveOverlayProps {
   ringProgressFraction: number;
   ringColorHex: string;
   heroCanvasRef: React.RefObject<HTMLCanvasElement>;
+  liveTranscript?: string;
+  speechLang?: 'en-IN' | 'hi-IN';
+  onToggleSpeechLang?: () => void;
   onClose: () => void;
   onAdvanceStep: () => void;
   onToggleRealMic: () => void;
@@ -41,6 +44,9 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   ringProgressFraction,
   ringColorHex,
   heroCanvasRef,
+  liveTranscript,
+  speechLang = 'en-IN',
+  onToggleSpeechLang,
   onClose,
   onAdvanceStep,
   onToggleRealMic,
@@ -49,6 +55,13 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   const [isCustomBarOpen, setIsCustomBarOpen] = useState<boolean>(true);
   const [customInputValue, setCustomInputValue] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Sync live microphone transcript into the command input in real time!
+  useEffect(() => {
+    if (liveTranscript) {
+      setCustomInputValue(liveTranscript);
+    }
+  }, [liveTranscript]);
 
   // Auto-focus input when opened in dictating step (ready for Wispr Flow hotkey or direct typing)
   useEffect(() => {
@@ -241,6 +254,44 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
         {/* Auto-Focused Wispr Flow & Voice Command Bar */}
         {(isCustomBarOpen || liveStep === 'dictating') && (
           <div style={{ width: '100%', maxWidth: '580px', margin: '14px auto 0' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 4px 6px',
+                fontSize: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span
+                  className="kpi-dot emerald"
+                  style={{ animation: realMicActive ? 'pulse 1.2s infinite' : 'none' }}
+                ></span>
+                <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                  {realMicActive
+                    ? '🎙️ Microphone Active · Speak in Hinglish / Hindi'
+                    : '🎙️ Mic Standby · Click orb or speak'}
+                </span>
+              </div>
+              {onToggleSpeechLang && (
+                <button
+                  type="button"
+                  onClick={onToggleSpeechLang}
+                  className="glass-chip"
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    cursor: 'pointer',
+                  }}
+                  title="Toggle between Indian English/Hinglish and Hindi speech recognition"
+                >
+                  🇮🇳 {speechLang === 'hi-IN' ? 'Hindi (हिन्दी)' : 'Hinglish (en-IN)'} ⇄
+                </button>
+              )}
+            </div>
+
             <form
               id="custom-command-bar"
               className="custom-command-bar open"
@@ -251,7 +302,7 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 id="custom-command-input"
                 type="text"
                 className="custom-command-input"
-                placeholder='Speak now or type: "Manoj 2 Bosch oil filter cash diya"'
+                placeholder='Speak now or type: "Chintu ने 2 Bosch oil filter le gaya"'
                 autoComplete="off"
                 value={customInputValue}
                 onChange={(e) => setCustomInputValue(e.target.value)}

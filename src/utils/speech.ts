@@ -7,6 +7,7 @@ export class SpeechHandler {
   private isSpeaking: boolean = false;
   private silenceTimer: any = null;
   private currentTranscript: string = '';
+  private currentLang: 'en-IN' | 'hi-IN' = 'en-IN';
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
   private onAutoSubmit?: (finalText: string) => void;
   private onErrorCallback?: (errorMsg: string) => void;
@@ -37,6 +38,19 @@ export class SpeechHandler {
     return this.currentTranscript;
   }
 
+  public getLanguage(): 'en-IN' | 'hi-IN' {
+    return this.currentLang;
+  }
+
+  public setLanguage(lang: 'en-IN' | 'hi-IN'): void {
+    this.currentLang = lang;
+    if (this.isListening && this.recognition) {
+      try {
+        this.recognition.lang = lang;
+      } catch (_) {}
+    }
+  }
+
   // Create a clean, fresh SpeechRecognition instance for every session to avoid Chromium state lockups
   private createRecognitionInstance(): any {
     const SpeechRecognition =
@@ -46,7 +60,7 @@ export class SpeechHandler {
     const rec = new SpeechRecognition();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = 'en-IN'; // Default Indian English, seamlessly handles code-mixed Hinglish
+    rec.lang = this.currentLang; // en-IN (Hinglish/English) or hi-IN (Hindi)
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
@@ -57,7 +71,7 @@ export class SpeechHandler {
       let fullTranscript = '';
       let hasFinal = false;
 
-      // Always rebuild full accumulated transcript from index 0 to avoid losing earlier chunks
+      // Rebuild full accumulated transcript from index 0
       for (let i = 0; i < event.results.length; ++i) {
         const item = event.results[i];
         if (item && item[0]) {
@@ -85,7 +99,7 @@ export class SpeechHandler {
               this.onAutoSubmit(textToSubmit);
             }
           }
-        }, 1300);
+        }, 1200);
       }
     };
 
@@ -99,8 +113,9 @@ export class SpeechHandler {
           this.onErrorCallback('Microphone blocked by browser. Please allow microphone in browser URL bar.');
         }
       } else if (err === 'network') {
+        this.isListening = false;
         if (this.onErrorCallback) {
-          this.onErrorCallback('Speech network unavailable. Please type or use Wispr Flow input.');
+          this.onErrorCallback('Google Speech network unavailable. You can type or use Wispr Flow input.');
         }
       } else if (err === 'audio-capture') {
         this.isListening = false;
@@ -112,19 +127,26 @@ export class SpeechHandler {
     };
 
     rec.onend = () => {
-      // If the session was still active and not manually stopped, automatically revive it
+      // If we had a transcript waiting when recognition closed, submit it
+      if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+        const textToSubmit = this.currentTranscript;
+        this.stopListening();
+        this.onAutoSubmit(textToSubmit);
+        return;
+      }
+
+      // If the session was still active and not manually stopped, automatically revive it after a safety tick
       if (this.isListening && !this.isSpeaking) {
-        try {
-          this.recognition?.start();
-        } catch (_) {
-          // If restart fails on this instance, recreate freshly
-          try {
-            this.recognition = this.createRecognitionInstance();
-            this.recognition?.start();
-          } catch (e) {
-            console.warn('Could not restart recognition instance:', e);
+        setTimeout(() => {
+          if (this.isListening && !this.isSpeaking) {
+            try {
+              this.recognition = this.createRecognitionInstance();
+              this.recognition?.start();
+            } catch (e) {
+              console.warn('Could not restart recognition instance:', e);
+            }
           }
-        }
+        }, 120);
       }
     };
 
@@ -157,6 +179,47 @@ export class SpeechHandler {
       if (onError) {
         onError('Could not start microphone listener. Check browser permissions.');
       }
+    }
+  }
+
+  // Start dedicated listener for spoken Undo / Cancel during the 10s rollback banner
+  public startUndoListener(onUndoDetected: () => void) {
+    this.stopListening();
+    this.isListening = true;
+    this.currentTranscript = '';
+
+    const handleCheck = (text: string) => {
+      const low = text.toLowerCase().trim();
+      if (
+        low.includes('undo') ||
+        low.includes('wapas') ||
+        low.includes('cancel') ||
+        low.includes('ruko') ||
+        low.includes('revert') ||
+        low.includes('वापस') ||
+        low.includes('रद्द')
+      ) {
+        this.stopListening();
+        onUndoDetected();
+      }
+    };
+
+    try {
+      this.recognition = this.createRecognitionInstance();
+      if (this.recognition) {
+        this.recognition.onresult = (event: any) => {
+          let text = '';
+          for (let i = 0; i < event.results.length; ++i) {
+            if (event.results[i] && event.results[i][0]) {
+              text += event.results[i][0].transcript + ' ';
+            }
+          }
+          handleCheck(text);
+        };
+        this.recognition.start();
+      }
+    } catch (e) {
+      console.warn('Undo listener failed to start:', e);
     }
   }
 
