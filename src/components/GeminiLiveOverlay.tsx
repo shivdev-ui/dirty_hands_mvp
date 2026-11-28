@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { LiveStep } from '../types';
 
 interface ChipAction {
@@ -46,16 +46,35 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   onToggleRealMic,
   onSubmitCustomCommand,
 }) => {
-  const [isCustomBarOpen, setIsCustomBarOpen] = useState<boolean>(false);
+  const [isCustomBarOpen, setIsCustomBarOpen] = useState<boolean>(true);
   const [customInputValue, setCustomInputValue] = useState<string>('');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Auto-focus input when opened in dictating step (ready for Wispr Flow hotkey or direct typing)
+  useEffect(() => {
+    if (isOpen && liveStep === 'dictating') {
+      setIsCustomBarOpen(true);
+      const timer = setTimeout(() => {
+        inputRef.current?.focus();
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [isOpen, liveStep]);
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (customInputValue.trim()) {
       onSubmitCustomCommand(customInputValue.trim());
       setCustomInputValue('');
-      setIsCustomBarOpen(false);
+    } else {
+      // If input was empty but user speaks, advance step
+      onAdvanceStep();
     }
+  };
+
+  const handleQuickChipClick = (text: string) => {
+    setCustomInputValue(text);
+    onSubmitCustomCommand(text);
   };
 
   const isCoolAurora = liveStep === 'dictating' || liveStep === 'disambiguate';
@@ -102,7 +121,9 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
       <div className="live-top-bar">
         <div className="live-mode-tag">
           <span className="live-dot"></span>
-          <span id="live-mode-label">Gemini Live · Wispr Flow</span>
+          <span id="live-mode-label">
+            {realMicActive ? 'Live Mic Active · Speak Now' : 'Wispr Flow Ready'}
+          </span>
         </div>
 
         <div className="live-controls-right">
@@ -110,7 +131,7 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
             id="real-mic-btn"
             className={`live-icon-btn ${realMicActive ? 'active' : ''}`}
             onClick={onToggleRealMic}
-            title="Use Live Microphone (Web Audio + Speech)"
+            title={realMicActive ? 'Mute/Pause Microphone' : 'Start Live Microphone (Web Speech)'}
           >
             <svg
               width="16"
@@ -132,7 +153,7 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
             id="custom-input-toggle"
             className={`live-icon-btn ${isCustomBarOpen ? 'active' : ''}`}
             onClick={() => setIsCustomBarOpen((prev) => !prev)}
-            title="Type or Wispr-dictate any custom Hinglish command"
+            title="Toggle Wispr Flow / Keyboard Input Bar"
           >
             <svg
               width="16"
@@ -217,31 +238,91 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
           </div>
         )}
 
-        {/* Custom Hinglish Command Input Bar */}
-        <form
-          id="custom-command-bar"
-          className={`custom-command-bar ${isCustomBarOpen ? 'open' : ''}`}
-          onSubmit={handleCustomSubmit}
-        >
-          <input
-            id="custom-command-input"
-            type="text"
-            className="custom-command-input"
-            placeholder='Try: "Manoj took 1 16-inch JAI patta and 2 Bosch filters, paid 500 cash, rest udhaar"'
-            autoComplete="off"
-            value={customInputValue}
-            onChange={(e) => setCustomInputValue(e.target.value)}
-          />
-          <button type="submit" className="custom-send-btn">
-            Parse
-          </button>
-        </form>
+        {/* Auto-Focused Wispr Flow & Voice Command Bar */}
+        {(isCustomBarOpen || liveStep === 'dictating') && (
+          <div style={{ width: '100%', maxWidth: '580px', margin: '14px auto 0' }}>
+            <form
+              id="custom-command-bar"
+              className="custom-command-bar open"
+              onSubmit={handleCustomSubmit}
+            >
+              <input
+                ref={inputRef}
+                id="custom-command-input"
+                type="text"
+                className="custom-command-input"
+                placeholder='Speak now or type: "Manoj 2 Bosch oil filter cash diya"'
+                autoComplete="off"
+                value={customInputValue}
+                onChange={(e) => setCustomInputValue(e.target.value)}
+              />
+              <button type="submit" className="custom-send-btn">
+                Commit / Parse ↵
+              </button>
+            </form>
+
+            {/* Quick 1-Click Test Prompts during dictation */}
+            {liveStep === 'dictating' && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  marginTop: '10px',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '11px',
+                    color: 'var(--text-muted)',
+                    alignSelf: 'center',
+                    marginRight: '4px',
+                  }}
+                >
+                  Quick test:
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Manoj ne 2 Bosch oil filter cash pe liya')
+                  }
+                  className="glass-chip"
+                  style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                >
+                  Manoj: 2 Bosch Filters Cash
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Suresh swap 14 inch with 16 inch patta, 500 cash, rest udhaar')
+                  }
+                  className="glass-chip"
+                  style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                >
+                  Suresh: Swap + Udhaar
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Shri Hari 40 ki dibbi lekar gaya udhar pe')
+                  }
+                  className="glass-chip"
+                  style={{ padding: '4px 10px', fontSize: '11.5px' }}
+                >
+                  Shri Hari: ₹40 Dibbi Udhaar
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Hero 120px Liquid Circular Gradient Orb + 5s Listening Ring */}
         <div
           className="hero-orb-stage"
           onClick={onAdvanceStep}
-          title="Tap orb to advance voice step"
+          title="Tap orb to advance voice step or commit"
+          style={{ cursor: 'pointer' }}
         >
           <svg
             id="listening-ring-svg"

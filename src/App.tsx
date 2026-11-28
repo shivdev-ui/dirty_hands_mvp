@@ -596,6 +596,10 @@ const MainApp: React.FC = () => {
         stopLiveVoiceSession();
         setLiveKickerText('Parsing with Groq / Hinglish Engine…');
         handleCustomCommand(finalText);
+      },
+      (errorMsg) => {
+        showToast(errorMsg);
+        setLiveKickerText(errorMsg);
       }
     );
   }, [currentView, showToast, stopLiveVoiceSession, handleCustomCommand]);
@@ -604,11 +608,13 @@ const MainApp: React.FC = () => {
   const handleToggleRealMic = useCallback(() => {
     if (realMicActive) {
       stopLiveVoiceSession();
-      setLiveKickerText('Microphone Paused');
+      setLiveKickerText('Microphone Paused · Use keyboard or Wispr Flow input');
+      showToast('Microphone paused');
     } else {
       startLiveVoiceSession();
+      showToast('Microphone listening');
     }
-  }, [realMicActive, stopLiveVoiceSession, startLiveVoiceSession]);
+  }, [realMicActive, stopLiveVoiceSession, startLiveVoiceSession, showToast]);
 
   // Advance step when user taps hero orb
   const handleAdvanceLiveStep = useCallback(() => {
@@ -618,7 +624,7 @@ const MainApp: React.FC = () => {
       if (captured && captured.trim()) {
         handleCustomCommand(captured);
       } else {
-        goToDemoStep('disambiguate');
+        showToast('Speak your counter command or click any sample prompt below!');
       }
     } else if (liveStep === 'disambiguate') {
       if (pendingContextRef.current.parsed && pendingContextRef.current.rawText) {
