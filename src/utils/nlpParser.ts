@@ -24,26 +24,55 @@ export interface LiveEntitiesPreview {
   hasUdhaar?: boolean;
 }
 
-// Hindi number words mapping
+// Hindi number words mapping (Roman Hinglish + Devanagari Hindi)
 export const HINDI_NUMBERS: Record<string, number> = {
+  // Roman English
   'aadha': 0.5,
   'adha': 0.5,
+  'half': 0.5,
   'ek': 1,
   'ik': 1,
+  'one': 1,
   'do': 2,
+  'two': 2,
   'teen': 3,
   'tin': 3,
+  'three': 3,
   'chaar': 4,
   'char': 4,
+  'four': 4,
   'paanch': 5,
   'panch': 5,
+  'five': 5,
   'chhe': 6,
   'che': 6,
   'chhah': 6,
+  'six': 6,
   'saat': 7,
+  'seven': 7,
   'aath': 8,
+  'eight': 8,
   'nau': 9,
+  'nine': 9,
   'das': 10,
+  'ten': 10,
+  // Devanagari numerals
+  '०': 0, '१': 1, '२': 2, '३': 3, '४': 4, '५': 5, '६': 6, '७': 7, '८': 8, '९': 9, '१०': 10,
+  // Devanagari words
+  'आधा': 0.5,
+  'एक': 1,
+  'इक': 1,
+  'दो': 2,
+  'तीन': 3,
+  'चार': 4,
+  'पांच': 5,
+  'पाँच': 5,
+  'छह': 6,
+  'छः': 6,
+  'सात': 7,
+  'आठ': 8,
+  'नौ': 9,
+  'दस': 10,
 };
 
 // Helper to get active Groq API Key
@@ -68,9 +97,9 @@ export function setGroqApiKey(key: string): void {
 // Strip conversational openers before extracting party or items
 export function stripConversationalOpeners(text: string): string {
   let cleaned = text.trim();
-  // Strip "Suna bhai aapane", "arre suno", "bhai dekho", "aapne", "arre", "wala", "bhai"
+  // Strip Roman & Devanagari openers
   cleaned = cleaned.replace(
-    /^(?:suna\s+bhai\s+aapane|suna\s+bhai\s+aapne|suno\s+bhai\s+aapane|suna\s+bhai|suno\s+bhai|suna\s+ji|arre\s+bhai|arre\s+bhaiya|arre\s+suno|ek\s+baat\s+suno|dekho\s+bhai|suno|suna|arre|aapane|aapne|apne|bhaiya|bhai)\s*,?\s*/i,
+    /^(?:suna\s+bhai\s+aapane|suna\s+bhai\s+aapne|suno\s+bhai\s+aapane|suna\s+bhai|suno\s+bhai|suna\s+ji|arre\s+bhai|arre\s+bhaiya|arre\s+suno|ek\s+baat\s+suno|dekho\s+bhai|suno|suna|arre|aapane|aapne|apne|bhaiya|bhai|सुना\s+भाई|अरे|सुनो|भाई|आपने|अपने|भैया|सुनिए)\s*,?\s*/i,
     ''
   );
   return cleaned;
@@ -262,26 +291,37 @@ export function parseSmartLocalHinglish(
     customerQuery = 'Suresh';
   }
 
-  // Extract from Hinglish construct: "[CleanName] ne" or "[CleanName] ko"
-  // E.g. "Manoj ne 16 inch Jay Patta..." -> "Manoj"
+  // Extract from Hinglish/Hindi construct: "[CleanName] ne" / "[CleanName] ko" / "[CleanName] ने" / "[CleanName] को" / "[CleanName] लेके गया"
+  // E.g. "Chintu ने Bosch oil के दो filter लेके गया" -> "Chintu"
   if (!customerQuery) {
-    const partyPattern = /^([A-Za-z\s]+?)\s+(?:ne|ko|aaya|lekar|se|bhaiya|ji)\b/i;
+    const partyPattern = /^([A-Za-z\u0900-\u097F\s]+?)\s+(?:ne|ko|aaya|lekar|leke|se|bhaiya|ji|ka|ki|ke|ने|को|आया|लेकर|लेके|गया|से|भैया|जी|का|की|के)\b/iu;
     const pMatch = stripped.match(partyPattern);
     if (pMatch && pMatch[1]) {
       const candidate = stripConversationalOpeners(pMatch[1].trim());
-      if (candidate && !['arre', 'bhai', 'he', 'unhone', 'customer'].includes(candidate.toLowerCase())) {
-        customerQuery = candidate;
-        justInTimeParty = { name: candidate, isNew: true };
+      const cLow = candidate.toLowerCase();
+      const stopWords = ['arre', 'bhai', 'he', 'unhone', 'customer', 'ek', 'do', 'add', 'swap', 'return'];
+      if (candidate && !stopWords.includes(cLow) && candidate.length >= 2) {
+        customerQuery = candidate.charAt(0).toUpperCase() + candidate.slice(1);
+        justInTimeParty = { name: customerQuery, isNew: true };
       }
     }
   }
 
-  // If still not matched, check general words
+  // If still not matched, check if first word is a customer name (e.g. "Chintu 2 Bosch filter le gaya")
   if (!customerQuery) {
-    const pMatch2 = stripped.match(/(?:^|\s)([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?:ne|ko|lekar)/);
-    if (pMatch2 && pMatch2[1]) {
-      customerQuery = pMatch2[1].trim();
-      justInTimeParty = { name: customerQuery, isNew: true };
+    const firstWordMatch = stripped.match(/^([A-Za-z\u0900-\u097F]+)\b/u);
+    if (firstWordMatch && firstWordMatch[1]) {
+      const w = firstWordMatch[1].trim();
+      const wLow = w.toLowerCase();
+      const stopWords = [
+        'arre', 'bhai', 'suno', 'ek', 'do', 'teen', 'chaar', 'paanch', 'one', 'two',
+        'swap', 'return', 'add', 'aur', 'wapas', 'bosch', 'boss', 'bosh', 'jai', 'dayco',
+        'castrol', 'tata', 'skf', 'एक', 'दो', 'तीन', 'चार', 'पाँच'
+      ];
+      if (!stopWords.includes(wLow) && w.length >= 2) {
+        customerQuery = w.charAt(0).toUpperCase() + w.slice(1);
+        justInTimeParty = { name: customerQuery, isNew: true };
+      }
     }
   }
 
@@ -290,23 +330,30 @@ export function parseSmartLocalHinglish(
     lower.includes('return') || 
     lower.includes('wapas') || 
     lower.includes('fit nahi hua') || 
-    lower.includes('badal');
+    lower.includes('badal') ||
+    stripped.includes('वापस') ||
+    stripped.includes('रिटर्न');
 
-  const hasSwap = lower.includes('swap') || lower.includes('badal ke') || lower.includes('badal do');
+  const hasSwap = 
+    lower.includes('swap') || 
+    lower.includes('badal ke') || 
+    lower.includes('badal do') ||
+    stripped.includes('बदल के') ||
+    stripped.includes('बदल दो');
 
   if (hasReturn) intents.push('RETURN');
   if (hasSwap) intents.push('SWAP');
 
   // Check 14-inch patta return
   if (
-    (lower.includes('14-inch') || lower.includes('14 inch') || lower.includes('14"')) &&
-    (lower.includes('patta') || lower.includes('kamani') || lower.includes('jai') || lower.includes('jay'))
+    (lower.includes('14-inch') || lower.includes('14 inch') || lower.includes('14"') || stripped.includes('14 इंच')) &&
+    (lower.includes('patta') || lower.includes('kamani') || lower.includes('jai') || lower.includes('jay') || stripped.includes('पत्ता') || stripped.includes('कमानी'))
   ) {
-    if (hasReturn || lower.includes('returned')) {
+    if (hasReturn || lower.includes('returned') || stripped.includes('वापस')) {
       returns.push({
         rawAlias: '14-inch JAI patta',
         quantity: 1,
-        resolvedSku: 'JAI-LS-14',
+        resolvedSku: 'jai-14',
         resolvedName: '14-inch JAI Patta',
         unitPrice: 1800,
         total: 1800,
@@ -315,7 +362,7 @@ export function parseSmartLocalHinglish(
   }
 
   // Check Tata 2518 Clutch Plate return
-  if ((lower.includes('clutch plate') || lower.includes('2518')) && hasReturn) {
+  if ((lower.includes('clutch plate') || lower.includes('2518') || stripped.includes('क्लच प्लेट')) && hasReturn) {
     returns.push({
       rawAlias: 'Tata 2518 clutch plate',
       quantity: 1,
@@ -328,10 +375,10 @@ export function parseSmartLocalHinglish(
 
   // 3. Sales & Items with Hindi Numbers (before OR after item)
   // Check 16-inch JAI/Jay patta: e.g. "16 inch Jay Patta ek" or "ek 16 inch Jay Patta" or "16-inch"
-  const patta16Pattern = /(?:(?:(\d+|ek|do|teen|chaar|paanch)\s+)?(?:16-inch|16\s+inch|16")\s*(?:jai|jay)?\s*(?:patta|kamani)?(?:\s+(\d+|ek|do|teen|chaar|paanch))?)/i;
+  const patta16Pattern = /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच)\s+)?(?:16-inch|16\s+inch|16"|16\s*इंच)\s*(?:jai|jay|जेएआई)?\s*(?:patta|kamani|पत्ता|कमानी)?(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच))?)/iu;
   const patta16Match = stripped.match(patta16Pattern);
 
-  if (patta16Match && (lower.includes('16-inch') || lower.includes('16 inch') || lower.includes('16"'))) {
+  if (patta16Match && (lower.includes('16-inch') || lower.includes('16 inch') || lower.includes('16"') || stripped.includes('16 इंच'))) {
     const qtyBefore = patta16Match[1] ? parseHindiOrDigit(patta16Match[1]) : null;
     const qtyAfter = patta16Match[2] ? parseHindiOrDigit(patta16Match[2]) : null;
     const resolvedQty = qtyAfter || qtyBefore || 1;
@@ -339,7 +386,7 @@ export function parseSmartLocalHinglish(
     sales.push({
       rawAlias: '16-inch JAI patta',
       resolvedQuantity: resolvedQty,
-      resolvedSku: 'JAI-LS-16',
+      resolvedSku: 'jai-16',
       resolvedName: '16-inch JAI Patta',
       unitPrice: 2200,
       total: resolvedQty * 2200,
@@ -347,11 +394,31 @@ export function parseSmartLocalHinglish(
     if (!intents.includes('SALE')) intents.push('SALE');
   }
 
+  // Flexible Bosch Filter Pattern (Roman Hinglish + Devanagari Hindi)
+  // Handles:
+  // - "Chintu ने Bosch oil के दो filter लेके गया"
+  // - "do Bosch oil filter" / "2 bosch filters"
+  // - "Bosch oil ke do filter" / "Bosch ke 2 filter"
+  // - "add 2 Bosch oil filters—nahi wait, 3"
+  const isBoschPresent =
+    lower.includes('bosch') ||
+    lower.includes('boss') ||
+    lower.includes('bosh') ||
+    lower.includes('bos') ||
+    stripped.includes('बॉश') ||
+    stripped.includes('बॉस');
+
+  const isFilterPresent =
+    lower.includes('filter') ||
+    lower.includes('filters') ||
+    stripped.includes('फ़िल्टर') ||
+    stripped.includes('फिल्टर');
+
   // Self-Correction check for Bosch Filters: e.g. "add 2 Bosch oil filters—nahi wait, 3"
-  const correctionRegex = /(\d+|ek|do|teen|chaar|paanch)\s*(?:—|-)?\s*(?:nahi wait|nahi nahi|arre nahi|wait|sorry)\s*[,]?\s*(\d+|ek|do|teen|chaar|paanch)\s*(?:bosch|boss|bosh|bos)?\s*(?:oil\s+filters?|filters?)?/i;
+  const correctionRegex = /(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच)\s*(?:—|-)?\s*(?:nahi wait|nahi nahi|arre nahi|wait|sorry|नहीं)\s*[,]?\s*(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच)\s*(?:bosch|boss|bosh|bos|बॉश)?\s*(?:oil|ऑइल)?\s*(?:filters?|फ़िल्टर)?/i;
   const correctionMatch = stripped.match(correctionRegex);
 
-  if (correctionMatch) {
+  if (correctionMatch && (isBoschPresent || isFilterPresent)) {
     const initialQty = parseHindiOrDigit(correctionMatch[1]) || 2;
     const resolvedQty = parseHindiOrDigit(correctionMatch[2]) || 3;
 
@@ -361,47 +428,72 @@ export function parseSmartLocalHinglish(
       resolvedQuantity: resolvedQty,
       hasCorrection: true,
       correctionMarker: 'nahi wait',
-      resolvedSku: 'BSH-OF-09',
-      resolvedName: 'Bosch Oil Filter (Standard)',
+      resolvedSku: 'bosch-std',
+      resolvedName: 'Bosch Oil Filter (Std)',
       unitPrice: 240,
       total: resolvedQty * 240,
     });
     if (!intents.includes('SALE')) intents.push('SALE');
-  } else {
-    // Check Bosch / Boss / Bosh Oil Filter with Hindi numbers before or after
-    // E.g. "aur do boss oil filter" or "boss oil filter do" or "2 bosch filters"
-    const bossFilterPattern = /(?:(?:(\d+|ek|do|teen|chaar|paanch)\s+)?(?:bosch|boss|bosh|bos)\s*(?:oil\s+filters?|filters?)(?:\s+(\d+|ek|do|teen|chaar|paanch))?)/i;
-    const bossMatch = stripped.match(bossFilterPattern);
+  } else if (isBoschPresent || isFilterPresent) {
+    const isHeavyDuty = lower.includes('heavy') || lower.includes('hd') || stripped.includes('हेवी');
+    const skuCode = isHeavyDuty ? 'bosch-hd' : 'bosch-std';
+    const skuName = isHeavyDuty ? 'Bosch Oil Filter (HD)' : 'Bosch Oil Filter (Std)';
+    const rate = isHeavyDuty ? 420 : 240;
 
-    if (bossMatch) {
-      const qtyBefore = bossMatch[1] ? parseHindiOrDigit(bossMatch[1]) : null;
-      const qtyAfter = bossMatch[2] ? parseHindiOrDigit(bossMatch[2]) : null;
-      const resolvedQty = qtyBefore || qtyAfter || 1;
+    let qty = 1;
 
+    // Pattern A: Qty between Bosch and Filter: "Bosch oil ke do filter", "Bosch ke 2 filter", "बॉश ऑइल के दो फ़िल्टर"
+    const betweenMatch = stripped.match(
+      /(?:bosch|boss|bosh|bos|बॉश|बॉस)\s*(?:oil|ऑइल|ऑयल)?\s*(?:ke|ka|ki|के|का|की)?\s*([0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s*(?:oil|ऑइल|ऑयल)?\s*(?:filters?|फ़िल्टर|फिल्टर)/i
+    );
+
+    // Pattern B: Qty before Bosch: "do Bosch oil filter", "2 bosch filter"
+    const beforeMatch = stripped.match(
+      /([0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s*(?:bosch|boss|bosh|bos|बॉश|बॉस)/i
+    );
+
+    // Pattern C: Qty after Filter: "Bosch filter 2", "filter do"
+    const afterMatch = stripped.match(
+      /(?:filters?|फ़िल्टर|फिल्टर)\s*([0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)/i
+    );
+
+    // Pattern D: Qty right before filter: "do filter", "2 filter"
+    const beforeFilterMatch = stripped.match(
+      /([0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s*(?:filters?|फ़िल्टर|फिल्टर)/i
+    );
+
+    if (betweenMatch && betweenMatch[1]) {
+      qty = parseHindiOrDigit(betweenMatch[1]) || 1;
+    } else if (beforeMatch && beforeMatch[1]) {
+      qty = parseHindiOrDigit(beforeMatch[1]) || 1;
+    } else if (afterMatch && afterMatch[1]) {
+      qty = parseHindiOrDigit(afterMatch[1]) || 1;
+    } else if (beforeFilterMatch && beforeFilterMatch[1]) {
+      qty = parseHindiOrDigit(beforeFilterMatch[1]) || 1;
+    }
+
+    if (isBoschPresent) {
       sales.push({
-        rawAlias: 'Bosch oil filter',
-        resolvedQuantity: resolvedQty,
-        resolvedSku: 'BSH-OF-09',
-        resolvedName: 'Bosch Oil Filter (Standard)',
-        unitPrice: 240,
-        total: resolvedQty * 240,
+        rawAlias: isHeavyDuty ? 'Bosch oil filter (HD)' : 'Bosch oil filter (Std)',
+        resolvedQuantity: qty,
+        resolvedSku: skuCode,
+        resolvedName: skuName,
+        unitPrice: rate,
+        total: qty * rate,
       });
       if (!intents.includes('SALE')) intents.push('SALE');
-    } else if (lower.includes('4 filters') || (lower.includes('filter') && !lower.includes('14-inch') && !hasReturn)) {
-      // Ambiguous item query (e.g. "4 filters" without specifying standard or heavy duty)
-      const genericQtyMatch = stripped.match(/(\d+|ek|do|teen|chaar|paanch)\s*filters?/i);
-      const q = genericQtyMatch ? (parseHindiOrDigit(genericQtyMatch[1]) || 4) : 1;
+    } else if (isFilterPresent && !hasReturn) {
       sales.push({
         rawAlias: 'filters (unspecified brand)',
-        resolvedQuantity: q,
-        resolvedSku: undefined, // Triggers 240 vs 420 clarification!
+        resolvedQuantity: qty,
+        resolvedSku: undefined,
       });
       if (!intents.includes('SALE')) intents.push('SALE');
     }
   }
 
   // Dayco / Daiko / Dico belts
-  const beltMatch = stripped.match(/(?:(?:(\d+|ek|do|teen|chaar|paanch)\s+)?(?:dayco|daiko|dico)\s*(?:belts?|fan\s+belts?|alternator\s+belts?)(?:\s+(\d+|ek|do|teen|chaar|paanch))?)/i);
+  const beltMatch = stripped.match(/(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच)\s+)?(?:dayco|daiko|dico|डेको|डाइको)\s*(?:belts?|fan\s+belts?|alternator\s+belts?|बेल्ट)?(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|एक|दो|तीन|चार|पाँच))?)/iu);
   if (beltMatch) {
     const qBefore = beltMatch[1] ? parseHindiOrDigit(beltMatch[1]) : null;
     const qAfter = beltMatch[2] ? parseHindiOrDigit(beltMatch[2]) : null;
@@ -409,8 +501,8 @@ export function parseSmartLocalHinglish(
     sales.push({
       rawAlias: 'Dayco belt',
       resolvedQuantity: q,
-      resolvedSku: 'DYC-BLT-4PK',
-      resolvedName: 'Dayco Belt',
+      resolvedSku: 'dayco-belt',
+      resolvedName: 'Dayco Fan Belt',
       unitPrice: 450,
       total: q * 450,
     });
@@ -418,8 +510,8 @@ export function parseSmartLocalHinglish(
   }
 
   // Castrol / Kestrol
-  const castrolMatch = stripped.match(/(?:(?:(\d+|ek|do|teen)\s+)?(?:castrol|kestrol|kasto)\s*(?:crb|5l|turbomax|engine\s+oil)?(?:\s+(\d+|ek|do|teen))?)/i);
-  if (castrolMatch && (lower.includes('castrol') || lower.includes('kestrol') || lower.includes('kasto'))) {
+  const castrolMatch = stripped.match(/(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|एक|दो|तीन)\s+)?(?:castrol|kestrol|kasto|कैस्ट्रोल)\s*(?:crb|5l|turbomax|engine\s+oil)?(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|एक|दो|तीन))?)/iu);
+  if (castrolMatch && (lower.includes('castrol') || lower.includes('kestrol') || lower.includes('kasto') || stripped.includes('कैस्ट्रोल'))) {
     const qBefore = castrolMatch[1] ? parseHindiOrDigit(castrolMatch[1]) : null;
     const qAfter = castrolMatch[2] ? parseHindiOrDigit(castrolMatch[2]) : null;
     const q = qBefore || qAfter || 1;
@@ -436,7 +528,7 @@ export function parseSmartLocalHinglish(
 
   // 4. Handle Arbitrary Unseen Item: e.g. "₹40 ki dibbi" or "40 ki dibbi lekar gaya"
   if (sales.length === 0 && returns.length === 0) {
-    const arbitraryItemPattern = /(?:₹|rs\.?|rupaye\s*)?(\d+)\s*(?:ki|ka|wale|rupaye\s*ki)?\s+([A-Za-z0-9\s-]+?)(?:\s+lekar|\s+de|\s+do|\s+diya|\s+gaya|\s+baki|\s+udhar|\s+rokad|\s+cash|$)/i;
+    const arbitraryItemPattern = /(?:₹|rs\.?|rupaye\s*|रुपये\s*)?(\d+)\s*(?:ki|ka|wale|rupaye\s*ki|की|का)?\s+([A-Za-z0-9\u0900-\u097F\s-]+?)(?:\s+lekar|\s+leke|\s+de|\s+do|\s+diya|\s+gaya|\s+baki|\s+udhar|\s+rokad|\s+cash|\s+लेकर|\s+लेके|\s+दिया|\s+गया|\s+उधार|\s+बाकी|$)/iu;
     const aMatch = stripped.match(arbitraryItemPattern);
     if (aMatch && aMatch[2]) {
       const price = parseInt(aMatch[1], 10);
@@ -462,8 +554,8 @@ export function parseSmartLocalHinglish(
   }
 
   // 5. Hinglish Cash / Payment Extraction
-  // Patterns: "[amount] diya", "[amount] de diya", "[amount] jama", "[amount] cash", "paid [amount]", "[amount] rokad"
-  const cashPattern = /(?:(?:₹|rs\.?)?\s*(\d+)\s*(?:rupaye\s*)?(?:diya|de\s+diya|jama|cash|rokad|paid)|(?:paid|jama|rokad|cash)\s*(?:₹|rs\.?)?\s*(\d+))/i;
+  // Patterns: "[amount] diya", "[amount] de diya", "[amount] jama", "[amount] cash", "paid [amount]", "[amount] rokad", "[amount] दिया"
+  const cashPattern = /(?:(?:₹|rs\.?|रुपये)?\s*(\d+)\s*(?:rupaye\s*|रुपये\s*)?(?:diya|de\s+diya|jama|cash|rokad|paid|दिया|दे\s+दिया|जमा|कैश|रोकड़)|(?:paid|jama|rokad|cash|दिया|जमा)\s*(?:₹|rs\.?)?\s*(\d+))/iu;
   const cashMatch = stripped.match(cashPattern);
 
   if (cashMatch) {
@@ -472,24 +564,31 @@ export function parseSmartLocalHinglish(
       payment = {
         type: 'CASH',
         amount: amt,
-        slangUsed: lower.includes('diya') ? 'diya' : lower.includes('rokad') ? 'rokad' : lower.includes('jama') ? 'jama' : 'cash',
+        slangUsed: lower.includes('diya') || stripped.includes('दिया') ? 'diya' : 'cash',
       };
       intents.push('PAYMENT');
     }
   }
 
   // 6. Credit / Udhaar Extraction
-  // Patterns: "baki udhar hai", "baki udhar", "put the rest on udhaar", "khata", "baki"
+  // Patterns: "baki udhar hai", "baki udhar", "put the rest on udhaar", "khata", "baki", "lekar gaya", "leke gaya", "उधार", "बाकी", "लेके गया"
   if (
     lower.includes('udhar') || 
     lower.includes('udhaar') || 
     lower.includes('baki') || 
     lower.includes('khata') || 
-    lower.includes('credit')
+    lower.includes('credit') ||
+    lower.includes('lekar gaya') ||
+    lower.includes('leke gaya') ||
+    stripped.includes('उधार') ||
+    stripped.includes('बाकी') ||
+    stripped.includes('खाता') ||
+    stripped.includes('लेके गया') ||
+    stripped.includes('लेकर गया')
   ) {
     credit = {
       type: 'UDHAAR',
-      slangUsed: lower.includes('udhar') ? 'udhar' : lower.includes('baki') ? 'baki' : 'khata',
+      slangUsed: lower.includes('udhar') || stripped.includes('उधार') ? 'udhar' : 'leke gaya',
       isRemainder: lower.includes('rest') || lower.includes('baki') || Boolean(payment) || !payment,
     };
     intents.push('CREDIT');

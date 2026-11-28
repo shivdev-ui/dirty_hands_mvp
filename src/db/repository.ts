@@ -76,23 +76,31 @@ export const repository = {
         }
       }
 
-      // 2. Update or Create Party
-      if (partyUpdate && partyUpdate.udhaarDelta > 0) {
-        if (partyUpdate.partyId) {
-          const party = await db.parties.get(partyUpdate.partyId);
-          if (party) {
-            await db.parties.update(partyUpdate.partyId, {
-              balance: party.balance + partyUpdate.udhaarDelta,
-            });
-          }
+      // 2. Update or Create Party (including Just-In-Time parties like Chintu)
+      if (partyUpdate && partyUpdate.partyName) {
+        let existingParty = partyUpdate.partyId ? await db.parties.get(partyUpdate.partyId) : null;
+        if (!existingParty) {
+          // Check by name if ID was arbitrary
+          const allParties = await db.parties.toArray();
+          existingParty = allParties.find(
+            (p) => p.name.toLowerCase() === partyUpdate.partyName.toLowerCase()
+          ) || null;
+        }
+
+        if (existingParty) {
+          await db.parties.update(existingParty.id, {
+            balance: Math.max(0, existingParty.balance + (partyUpdate.udhaarDelta || 0)),
+          });
         } else {
           // Just-in-Time party creation
-          const newPartyId = partyUpdate.partyName.toLowerCase().replace(/\s+/g, '-') + '-' + Date.now();
+          const newPartyId =
+            partyUpdate.partyId ||
+            'jit-' + partyUpdate.partyName.toLowerCase().replace(/[^a-z0-9]/g, '-') + '-' + Date.now();
           await db.parties.put({
             id: newPartyId,
             name: partyUpdate.partyName,
-            balance: partyUpdate.udhaarDelta,
-            limit: 10000,
+            balance: Math.max(0, partyUpdate.udhaarDelta || 0),
+            limit: 15000,
             overdueDays: 0,
             type: 'GARAGE',
           });

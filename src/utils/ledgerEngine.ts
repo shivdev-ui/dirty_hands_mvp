@@ -18,7 +18,7 @@ export function computeDeterministicMath(
 
   // 1. Calculate return credit
   for (const ret of command.returns) {
-    const item = stockInventory.find(s => (s.sku && s.sku === ret.resolvedSku) || (s.code && s.code === ret.resolvedSku));
+    const item = stockInventory.find(s => s.id === ret.resolvedSku || s.code === ret.resolvedSku || s.sku === ret.resolvedSku);
     const unitPrice = ret.unitPrice || item?.rate || item?.price || 0;
     const total = ret.quantity * unitPrice;
     swapCredit += total;
@@ -30,7 +30,7 @@ export function computeDeterministicMath(
   if (isSwap && command.sales.length > 0) {
     // First sale item is treated as the replacement in swap
     const swappedSale = command.sales[0];
-    const item = stockInventory.find(s => (s.sku && s.sku === swappedSale.resolvedSku) || (s.code && s.code === swappedSale.resolvedSku));
+    const item = stockInventory.find(s => s.id === swappedSale.resolvedSku || s.code === swappedSale.resolvedSku || s.sku === swappedSale.resolvedSku);
     const unitPrice = swappedSale.unitPrice || item?.rate || item?.price || 0;
     swapCharge = swappedSale.resolvedQuantity * unitPrice;
 
@@ -48,7 +48,7 @@ export function computeDeterministicMath(
     // Remaining sales are additional items
     for (let i = 1; i < command.sales.length; i++) {
       const sale = command.sales[i];
-      const sItem = stockInventory.find(s => (s.sku && s.sku === sale.resolvedSku) || (s.code && s.code === sale.resolvedSku));
+      const sItem = stockInventory.find(s => s.id === sale.resolvedSku || s.code === sale.resolvedSku || s.sku === sale.resolvedSku);
       const sPrice = sale.unitPrice || sItem?.rate || sItem?.price || 0;
       const sTotal = sale.resolvedQuantity * sPrice;
       additionalSalesTotal += sTotal;
@@ -64,7 +64,7 @@ export function computeDeterministicMath(
   } else {
     // Direct returns without swap
     for (const ret of command.returns) {
-      const item = stockInventory.find(s => (s.sku && s.sku === ret.resolvedSku) || (s.code && s.code === ret.resolvedSku));
+      const item = stockInventory.find(s => s.id === ret.resolvedSku || s.code === ret.resolvedSku || s.sku === ret.resolvedSku);
       const unitPrice = ret.unitPrice || item?.rate || item?.price || 0;
       const total = ret.quantity * unitPrice;
       const itemName = ret.resolvedName || ret.rawAlias || item?.name || 'Returned Part';
@@ -79,7 +79,7 @@ export function computeDeterministicMath(
 
     // Regular sales without swap (e.g. "Shri Hari Ne ₹40 ki dibbi Lekar Gaya")
     for (const sale of command.sales) {
-      const sItem = stockInventory.find(s => (s.sku && s.sku === sale.resolvedSku) || (s.code && s.code === sale.resolvedSku));
+      const sItem = stockInventory.find(s => s.id === sale.resolvedSku || s.code === sale.resolvedSku || s.sku === sale.resolvedSku);
       const sPrice = sale.unitPrice || sItem?.rate || sItem?.price || 0;
       const sTotal = sale.resolvedQuantity * sPrice;
       additionalSalesTotal += sTotal;

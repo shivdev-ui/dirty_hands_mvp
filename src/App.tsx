@@ -240,19 +240,21 @@ const MainApp: React.FC = () => {
   // Park unclear transaction in Needs Review (persisted to IndexedDB)
   const parkInReview = useCallback(
     async (reason = 'Parked during verification', rawText = 'Voice counter dictation') => {
+      const ctx = pendingContextRef.current;
+      const party = ctx?.targetParty?.name || ctx?.parsed?.customerQuery || 'Unresolved Counter Party';
       const item: ReviewQueueItem = {
         id: 'REV-' + Math.floor(30 + Math.random() * 60),
         time: 'Just now',
         reason,
         quoteHtml: `<span class="uncertain-mark">${rawText}</span>`,
         rawTranscript: rawText,
-        partyId: 'suresh-auto',
-        partyName: 'Suresh Auto',
-        skuId: 'bosch-std',
-        skuName: 'Bosch Oil Filter (Std)',
-        qty: 3,
-        rate: 240,
-        cashPaid: 500,
+        partyId: ctx?.targetParty?.id || 'unresolved',
+        partyName: party,
+        skuId: ctx?.parsed?.sales?.[0]?.resolvedSku || 'unresolved-sku',
+        skuName: ctx?.parsed?.sales?.[0]?.resolvedName || ctx?.parsed?.sales?.[0]?.rawAlias || 'Unresolved Item',
+        qty: ctx?.parsed?.sales?.[0]?.resolvedQuantity || 1,
+        rate: ctx?.parsed?.sales?.[0]?.unitPrice || 0,
+        cashPaid: ctx?.parsed?.payment?.amount || 0,
       };
       const updated = await repository.addReviewItem(item);
       setAppState(updated);
@@ -487,11 +489,24 @@ const MainApp: React.FC = () => {
       }
 
       // Party matching & disambiguation
-      const qLower = (parsed.customerQuery || '').toLowerCase();
-      const matchingParties = appState.parties.filter((p) => {
-        const pFirst = p.name.toLowerCase().split(' ')[0];
-        return qLower.includes(pFirst) || p.name.toLowerCase().includes(qLower);
-      });
+      const rawQuery = (parsed.customerQuery || '').trim();
+      const qLower = rawQuery.toLowerCase();
+      let matchingParties: PartyAccount[] = [];
+
+      // Avoid matching empty string or generic counter customer
+      if (qLower && qLower.length >= 2 && qLower !== 'counter customer' && qLower !== 'walk-in') {
+        matchingParties = appState.parties.filter((p) => {
+          const pLower = p.name.toLowerCase();
+          const pFirst = pLower.split(' ')[0];
+          // Exact name match or first name match
+          if (pLower === qLower || pFirst === qLower) return true;
+          // Substring match only if query is long enough to avoid false hits
+          if (qLower.length >= 4 && (pLower.includes(qLower) || qLower.includes(pFirst))) {
+            return true;
+          }
+          return false;
+        });
+      }
 
       // If multiple parties match (e.g. Suresh -> Suresh Auto vs Suresh Kumar)
       if (matchingParties.length > 1) {
@@ -529,16 +544,25 @@ const MainApp: React.FC = () => {
         return;
       }
 
-      const targetParty =
-        matchingParties[0] ||
-        (appState.parties.find((p) => p.id === 'suresh-auto') as PartyAccount) || {
-          id: 'jit-' + Math.floor(100 + Math.random() * 800),
-          name: parsed.customerQuery || 'Counter Customer',
+      // If exactly 1 party matched from DB, use it.
+      // If 0 matches, create a Just-In-Time (JIT) party with 0 overdue! Never fall back to suresh-auto!
+      let targetParty: PartyAccount;
+      if (matchingParties.length === 1) {
+        targetParty = matchingParties[0];
+      } else {
+        const partyName =
+          rawQuery && rawQuery.length >= 2 && rawQuery.toLowerCase() !== 'counter customer'
+            ? rawQuery.charAt(0).toUpperCase() + rawQuery.slice(1)
+            : 'Counter Customer';
+        targetParty = {
+          id: 'jit-' + partyName.toLowerCase().replace(/[^a-z0-9]/g, '-') + '-' + Date.now(),
+          name: partyName,
           balance: 0,
           overdue: 0,
           limit: 15000,
           overdueDays: 0,
         };
+      }
 
       await proceedWithMatchedParty(targetParty, parsed, text);
     },
