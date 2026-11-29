@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LiveStep, LiveEntitiesPreview } from '../types';
 import { getGroqApiKey, setGroqApiKey } from '../utils/nlpParser';
+import { AudioFrequencyVisualizer } from './AudioFrequencyVisualizer';
 
 interface ChipAction {
   label: string;
@@ -495,6 +496,13 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 autoComplete="off"
                 value={customInputValue}
                 onChange={(e) => setCustomInputValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.code === 'Space' && !customInputValue.trim()) {
+                    // Prevent phantom space insertion when Spacebar is used as Push-To-Talk
+                    e.preventDefault();
+                    onAdvanceStep();
+                  }
+                }}
               />
               <button type="submit" className="custom-send-btn">
                 Commit / Parse ↵
@@ -587,6 +595,17 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* Live Audio Frequency Spectrum Equalizer & Hardware Diagnostics */}
+        {liveStep === 'dictating' && (
+          <AudioFrequencyVisualizer
+            realMicActive={realMicActive}
+            onApplyTranscript={(recognizedText) => {
+              setCustomInputValue(recognizedText);
+              onSubmitCustomCommand(recognizedText);
+            }}
+          />
         )}
 
         {/* Hero 120px Liquid Circular Gradient Orb + 5s Listening Ring */}

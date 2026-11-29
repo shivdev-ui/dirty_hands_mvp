@@ -84,6 +84,149 @@ export class SpeechHandler {
     }
   }
 
+  // Returns normalized 16-band frequency spectrum array ([0..1, ...]) for live visualizer bars
+  public getFrequencyBands(numBands: number = 16): number[] {
+    if (!this.analyser || !this.dataArray || !this.isListening) {
+      return new Array(numBands).fill(0);
+    }
+    try {
+      this.analyser.getByteFrequencyData(this.dataArray as any);
+      const binCount = this.dataArray.length;
+      const step = Math.floor(binCount / numBands);
+      const bands: number[] = [];
+      for (let i = 0; i < numBands; i++) {
+        let sum = 0;
+        const start = i * step;
+        const end = Math.min(start + step, binCount);
+        for (let j = start; j < end; j++) {
+          sum += this.dataArray[j];
+        }
+        const avg = sum / (end - start || 1);
+        bands.push(Math.min(1, avg / 140));
+      }
+      return bands;
+    } catch (_) {
+      return new Array(numBands).fill(0);
+    }
+  }
+
+  // Returns active hardware audio device name and track state
+  public getActiveDeviceInfo(): { label: string; readyState: string; sampleRate?: number } | null {
+    if (!this.mediaStream) return null;
+    const track = this.mediaStream.getAudioTracks()[0];
+    if (!track) return null;
+    return {
+      label: track.label || 'Microphone (Realtek High Definition Audio)',
+      readyState: track.readyState,
+      sampleRate: this.audioContext?.sampleRate,
+    };
+  }
+
+  // Self-Test Diagnostic: Records 3 seconds of raw audio, checks volume, plays back, and tests Groq Whisper
+  public async recordSelfTest(
+    seconds: number = 3,
+    onProgress?: (secRemaining: number, currentVol: number) => void
+  ): Promise<{
+    audioBlob: Blob;
+    audioUrl: string;
+    whisperText: string;
+    avgVolumePercent: number;
+    error?: string;
+  }> {
+    let stream = this.mediaStream;
+    let localStreamCreated = false;
+
+    if (!stream || !stream.active) {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      localStreamCreated = true;
+    }
+
+    let mimeType = 'audio/webm';
+    if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+      mimeType = 'audio/webm;codecs=opus';
+    } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
+      mimeType = 'audio/ogg;codecs=opus';
+    }
+
+    const testRecorder = new MediaRecorder(stream, { mimeType });
+    const chunks: Blob[] = [];
+    testRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    // Analyzer for volume measurement
+    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    const ctx = new AudioContextClass();
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+    testRecorder.start(100);
+
+    let totalVolumeSum = 0;
+    let sampleCount = 0;
+
+    const intervalId = setInterval(() => {
+      analyser.getByteFrequencyData(dataArray);
+      let s = 0;
+      for (let i = 0; i < dataArray.length; i++) s += dataArray[i];
+      const avg = s / dataArray.length;
+      totalVolumeSum += avg;
+      sampleCount++;
+      if (onProgress) {
+        onProgress(seconds, Math.min(100, Math.round((avg / 60) * 100)));
+      }
+    }, 100);
+
+    await new Promise((r) => setTimeout(r, seconds * 1000));
+
+    clearInterval(intervalId);
+    if (testRecorder.state === 'recording') {
+      try {
+        testRecorder.requestData();
+      } catch (_) {}
+      testRecorder.stop();
+    }
+
+    await new Promise((r) => (testRecorder.onstop = r));
+    ctx.close();
+
+    if (localStreamCreated) {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+
+    const audioBlob = new Blob(chunks, { type: mimeType });
+    const audioUrl = URL.createObjectURL(audioBlob);
+    const avgVol = sampleCount > 0 ? totalVolumeSum / sampleCount : 0;
+    const avgVolumePercent = Math.min(100, Math.round((avgVol / 45) * 100));
+
+    let whisperText = '';
+    let error: string | undefined;
+
+    const apiKey = getGroqApiKey();
+    if (!apiKey) {
+      error = 'No Groq API key found. Add your key in .env or Settings.';
+    } else {
+      try {
+        whisperText = await transcribeAudioWithGroqWhisper(audioBlob, apiKey, this.currentLang);
+      } catch (err: any) {
+        error = err.message || 'Whisper transcription failed';
+      }
+    }
+
+    return {
+      audioBlob,
+      audioUrl,
+      whisperText,
+      avgVolumePercent,
+      error,
+    };
+  }
+
   // Start active speech listening session
   public async startListening(
     onUpdate?: (text: string, isFinal: boolean) => void,

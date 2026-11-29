@@ -1174,8 +1174,19 @@ const MainApp: React.FC = () => {
         }
       }
 
-      const tag = (document.activeElement as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const activeEl = document.activeElement as HTMLInputElement;
+      if (activeEl?.tagName === 'INPUT' || activeEl?.tagName === 'TEXTAREA') {
+        // If Space is pressed on empty command bar, treat as Foot-Pedal / Push-To-Talk
+        if (e.code === 'Space' && activeEl.id === 'custom-command-input' && (!activeEl.value || !activeEl.value.trim())) {
+          e.preventDefault();
+          activeEl.blur();
+          soundEngine.playFootPedal(true);
+          handleAdvanceLiveStep();
+          return;
+        }
+        // Allow regular typing if input has words
+        if (e.code !== 'Escape') return;
+      }
 
       if (e.code === 'Escape' && isLiveOpen) {
         closeLiveVoice();
