@@ -62,7 +62,7 @@ export class SpeechHandler {
     if (apiKey && this.audioChunks.length > 0) {
       try {
         const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
-        if (blob.size > 1000) {
+        if (blob.size > 200) {
           const whisperText = await this.transcribeWithWhisper(blob);
           if (whisperText && whisperText.trim()) {
             textToSubmit = whisperText.trim();

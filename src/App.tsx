@@ -171,18 +171,19 @@ const MainApp: React.FC = () => {
         for (let i = 0; i < micDataArrayRef.current.length; i++) {
           sum += micDataArrayRef.current[i];
         }
-        micLevel = sum / micDataArrayRef.current.length / 90;
+        const avg = sum / micDataArrayRef.current.length;
+        micLevel = Math.min(1.5, avg / 45);
 
         // Hardware Voice Activity Detection (VAD)
         if (isLiveOpenRef.current && liveStepRef.current === 'dictating') {
-          if (micLevel > 0.12) {
+          if (avg > 3.0) {
             vadSpokenRef.current = true;
             vadLastActiveRef.current = Date.now();
           } else if (
             vadSpokenRef.current &&
-            Date.now() - vadLastActiveRef.current > 1300
+            Date.now() - vadLastActiveRef.current > 1200
           ) {
-            // User finished speaking and paused for > 1.3s -> Auto-submit!
+            // User finished speaking and paused for > 1.2s -> Auto-submit!
             vadSpokenRef.current = false;
             speechHandler.finishAndSubmit();
           }
@@ -896,16 +897,12 @@ const MainApp: React.FC = () => {
     }
   }, [realMicActive, stopLiveVoiceSession, startLiveVoiceSession, showToast]);
 
-  // Advance step when user taps hero orb
-  const handleAdvanceLiveStep = useCallback(() => {
+  // Advance step when user taps hero orb or clicks Done Speaking
+  const handleAdvanceLiveStep = useCallback(async () => {
     if (liveStep === 'dictating') {
-      const captured = speechHandler.stopListening();
-      stopLiveVoiceSession();
-      if (captured && captured.trim()) {
-        handleCustomCommand(captured);
-      } else {
-        showToast('Speak your counter command or click any sample prompt below!');
-      }
+      setLiveKickerText('Processing audio with Whisper Turbo…');
+      await speechHandler.finishAndSubmit();
+      return;
     } else if (liveStep === 'disambiguate') {
       const ctx = pendingContextRef.current;
       if (ctx.parsed?.ambiguousItem && ctx.targetParty) {
