@@ -1,4 +1,6 @@
-// Speech Synthesis and Speech Recognition utility with Indian English TTS fallback
+import { getGroqApiKey } from './nlpParser';
+
+// Speech Synthesis and Speech Recognition utility with Whisper & Web Speech API auto-detection
 
 export class SpeechHandler {
   private synth: SpeechSynthesis | null = null;
@@ -8,6 +10,8 @@ export class SpeechHandler {
   private silenceTimer: any = null;
   private currentTranscript: string = '';
   private currentLang: 'en-IN' | 'hi-IN' = 'en-IN';
+  private mediaRecorder: MediaRecorder | null = null;
+  private audioChunks: Blob[] = [];
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
   private onAutoSubmit?: (finalText: string) => void;
   private onErrorCallback?: (errorMsg: string) => void;
@@ -18,6 +22,64 @@ export class SpeechHandler {
         this.synth = window.speechSynthesis;
       }
     }
+  }
+
+  // Attach live MediaStream for background MediaRecorder (Whisper Large v3)
+  public attachMediaStream(stream: MediaStream): void {
+    try {
+      if (typeof window !== 'undefined' && 'MediaRecorder' in window) {
+        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+          try { this.mediaRecorder.stop(); } catch (_) {}
+        }
+        this.mediaRecorder = new MediaRecorder(stream);
+        this.audioChunks = [];
+        this.mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            this.audioChunks.push(e.data);
+          }
+        };
+        this.mediaRecorder.start(250);
+      }
+    } catch (e) {
+      console.warn('MediaRecorder audio capture notice:', e);
+    }
+  }
+
+  // Transcribe audio using Groq Whisper (multilingual auto-detection)
+  public async transcribeWithWhisper(audioBlob: Blob): Promise<string | null> {
+    const apiKey = getGroqApiKey();
+    if (!apiKey) return null;
+
+    try {
+      const formData = new FormData();
+      formData.append('file', audioBlob, 'counter_audio.webm');
+      formData.append('model', 'whisper-large-v3-turbo');
+      formData.append(
+        'prompt',
+        'Auto parts counter, Hinglish, Hindi, Ramesh Motors, Suresh Auto, JAI patta 14 16 inch, Bosch oil filter, Dayco belt, udhaar, cash'
+      );
+      formData.append('temperature', '0');
+
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: formData,
+      });
+
+      if (!res.ok) {
+        return null;
+      }
+
+      const data = await res.json();
+      if (data && data.text && data.text.trim()) {
+        return data.text.trim();
+      }
+    } catch (err) {
+      console.warn('Groq Whisper fallback to local transcript:', err);
+    }
+    return null;
   }
 
   // Check if browser supports Web Speech API
@@ -60,7 +122,7 @@ export class SpeechHandler {
     const rec = new SpeechRecognition();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = this.currentLang; // en-IN (Hinglish/English) or hi-IN (Hindi)
+    rec.lang = this.currentLang; // en-IN default auto-adapts to Hinglish
     rec.maxAlternatives = 1;
 
     rec.onstart = () => {
@@ -91,11 +153,23 @@ export class SpeechHandler {
 
         // Auto-submit after 1.2-second pause of silence
         if (this.silenceTimer) clearTimeout(this.silenceTimer);
-        this.silenceTimer = setTimeout(() => {
-          if (this.isListening && this.currentTranscript) {
-            const textToSubmit = this.currentTranscript;
+        this.silenceTimer = setTimeout(async () => {
+          if (this.isListening && (this.currentTranscript || this.audioChunks.length > 0)) {
+            let textToSubmit = this.currentTranscript;
+
+            // Attempt Whisper transcription if audio chunks were recorded
+            if (this.mediaRecorder && this.audioChunks.length > 0 && getGroqApiKey()) {
+              try {
+                const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
+                const whisperText = await this.transcribeWithWhisper(blob);
+                if (whisperText && whisperText.trim()) {
+                  textToSubmit = whisperText.trim();
+                }
+              } catch (_) {}
+            }
+
             this.stopListening();
-            if (this.onAutoSubmit) {
+            if (this.onAutoSubmit && textToSubmit) {
               this.onAutoSubmit(textToSubmit);
             }
           }
@@ -165,6 +239,7 @@ export class SpeechHandler {
     this.onAutoSubmit = onAutoSubmit;
     this.onErrorCallback = onError;
     this.currentTranscript = '';
+    this.audioChunks = [];
     this.isListening = true;
 
     try {
@@ -229,6 +304,12 @@ export class SpeechHandler {
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
+    }
+
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch (_) {}
     }
 
     if (this.recognition) {

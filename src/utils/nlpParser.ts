@@ -7,6 +7,7 @@ import {
   IntentType,
   Party,
   StockItem,
+  AmbiguousItemDisambiguation,
 } from '../types';
 
 export interface VisualToken {
@@ -526,8 +527,78 @@ export function parseSmartLocalHinglish(
     if (!intents.includes('SALE')) intents.push('SALE');
   }
 
+  // 3b. Ambiguous Product Crosscheck Detection (e.g. "Ramesh ne do patta lekar gaya")
+  let ambiguousItem: AmbiguousItemDisambiguation | undefined = undefined;
+
+  const isGenericPatta =
+    (lower.includes('patta') || lower.includes('kamani') || stripped.includes('पत्ता') || stripped.includes('कमानी')) &&
+    !lower.includes('14') &&
+    !lower.includes('16') &&
+    !stripped.includes('14') &&
+    !stripped.includes('16');
+
+  if (isGenericPatta && returns.length === 0 && sales.length === 0) {
+    const pattaMatch = stripped.match(
+      /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s+)?(?:jai|jay|जेएआई)?\s*(?:patta|kamani|पत्ता|कमानी)(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच))?)/iu
+    );
+    let qty = 1;
+    if (pattaMatch) {
+      const qBefore = pattaMatch[1] ? parseHindiOrDigit(pattaMatch[1]) : null;
+      const qAfter = pattaMatch[2] ? parseHindiOrDigit(pattaMatch[2]) : null;
+      qty = qAfter || qBefore || 1;
+    }
+    const cand = stockInventory.filter((i) => i.id === 'jai-14' || i.id === 'jai-16');
+    ambiguousItem = {
+      rawAlias: 'JAI Patta',
+      quantity: qty,
+      candidates:
+        cand.length === 2
+          ? cand
+          : [
+              { id: 'jai-14', code: 'JAI-LS-14', name: '14-inch JAI Patta', hi: '१४ इंच कमानी', rate: 1800, stock: 8, max: 15, category: 'Leaf Springs' },
+              { id: 'jai-16', code: 'JAI-LS-16', name: '16-inch JAI Patta', hi: '१६ इंच कमानी', rate: 2200, stock: 6, max: 12, category: 'Leaf Springs' },
+            ],
+    };
+  }
+
+  // Check generic Filter (when 240 vs 420 is not specified)
+  const isGenericFilter =
+    (lower.includes('filter') || stripped.includes('फ़िल्टर') || stripped.includes('फिल्टर')) &&
+    !lower.includes('240') &&
+    !lower.includes('420') &&
+    !lower.includes('heavy') &&
+    !lower.includes('hd') &&
+    !lower.includes('std') &&
+    !lower.includes('standard') &&
+    !stripped.includes('हेवी') &&
+    !isBoschPresent;
+
+  if (isGenericFilter && !ambiguousItem && returns.length === 0 && sales.length === 0) {
+    const fMatch = stripped.match(
+      /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s+)?(?:bosch|boss|bosh|बॉश)?\s*(?:oil|ऑयल|ऑइल)?\s*(?:filters?|फ़िल्टर|फिल्टर)(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच))?)/iu
+    );
+    let qty = 1;
+    if (fMatch) {
+      const qBefore = fMatch[1] ? parseHindiOrDigit(fMatch[1]) : null;
+      const qAfter = fMatch[2] ? parseHindiOrDigit(fMatch[2]) : null;
+      qty = qAfter || qBefore || 1;
+    }
+    const cand = stockInventory.filter((i) => i.id === 'bosch-std' || i.id === 'bosch-hd');
+    ambiguousItem = {
+      rawAlias: 'Bosch Oil Filter',
+      quantity: qty,
+      candidates:
+        cand.length === 2
+          ? cand
+          : [
+              { id: 'bosch-std', code: 'BSH-OF-240', name: 'Bosch Oil Filter (Std)', hi: 'बॉश ऑयल फिल्टर (स्टैंडर्ड)', rate: 240, stock: 6, max: 20, category: 'Filters & Belts' },
+              { id: 'bosch-hd', code: 'BSH-OF-420', name: 'Bosch Oil Filter (HD)', hi: 'बॉश ऑयल फिल्टर (हेवी)', rate: 420, stock: 9, max: 25, category: 'Filters & Belts' },
+            ],
+    };
+  }
+
   // 4. Handle Arbitrary Unseen Item: e.g. "₹40 ki dibbi" or "40 ki dibbi lekar gaya"
-  if (sales.length === 0 && returns.length === 0) {
+  if (sales.length === 0 && returns.length === 0 && !ambiguousItem) {
     const arbitraryItemPattern = /(?:₹|rs\.?|rupaye\s*|रुपये\s*)?(\d+)\s*(?:ki|ka|wale|rupaye\s*ki|की|का)?\s+([A-Za-z0-9\u0900-\u097F\s-]+?)(?:\s+lekar|\s+leke|\s+de|\s+do|\s+diya|\s+gaya|\s+baki|\s+udhar|\s+rokad|\s+cash|\s+लेकर|\s+लेके|\s+दिया|\s+गया|\s+उधार|\s+बाकी|$)/iu;
     const aMatch = stripped.match(arbitraryItemPattern);
     if (aMatch && aMatch[2]) {
@@ -596,6 +667,7 @@ export function parseSmartLocalHinglish(
 
   // Zero-value guard check
   const isZeroValue = 
+    !ambiguousItem &&
     returns.length === 0 && 
     sales.length === 0 && 
     (!payment || payment.amount === 0);
@@ -612,6 +684,7 @@ export function parseSmartLocalHinglish(
     confidence: isZeroValue ? 0.2 : 0.98,
     modelUsed: 'SMART_LOCAL_HINGLISH',
     isZeroValue,
+    ambiguousItem,
     justInTimeParty,
     justInTimeItem,
   };
@@ -630,40 +703,66 @@ export function extractLiveEntities(text: string): LiveEntitiesPreview {
   // 1. Party
   if (lower.includes('suresh auto')) preview.party = 'Suresh Auto';
   else if (lower.includes('suresh kumar')) preview.party = 'Suresh Kumar';
-  else if (lower.includes('suresh')) preview.party = 'Suresh';
-  else if (lower.includes('manoj')) preview.party = 'Manoj';
+  else if (lower.includes('suresh') || clean.includes('सुरेश')) preview.party = 'Suresh';
+  else if (lower.includes('ramesh motors')) preview.party = 'Ramesh Motors';
+  else if (lower.includes('ramesh') || clean.includes('रमेश')) preview.party = 'Ramesh Motors';
+  else if (lower.includes('chintu') || clean.includes('चिंटू')) preview.party = 'Chintu';
+  else if (lower.includes('manoj') || clean.includes('मनोज')) preview.party = 'Manoj';
   else if (lower.includes('shri hari')) preview.party = 'Shri Hari';
-  else if (lower.includes('ramesh')) preview.party = 'Ramesh Motors';
-  else if (lower.includes('gupta')) preview.party = 'Gupta Ji Transport';
-  else if (lower.includes('sharma')) preview.party = 'Sharma Garage';
+  else if (lower.includes('balaji')) preview.party = 'Balaji Transport';
+  else if (lower.includes('kisan')) preview.party = 'Kisan Tractor';
+  else {
+    const partyMatch = clean.match(/^([A-Za-z\u0900-\u097F]+)\s+(?:ne|ko|lekar|se|ने|को|लेके|लेकर)/i);
+    if (partyMatch && partyMatch[1] && !['arre', 'bhai', 'ek', 'do'].includes(partyMatch[1].toLowerCase())) {
+      preview.party = partyMatch[1].charAt(0).toUpperCase() + partyMatch[1].slice(1);
+    }
+  }
 
   // 2. Items
-  if (lower.includes('14-inch') || lower.includes('14 inch')) {
+  if (lower.includes('14-inch') || lower.includes('14 inch') || clean.includes('14 इंच')) {
     preview.items.push({ name: '14" JAI Patta', qty: 1, price: 1800 });
-  }
-  if (lower.includes('16-inch') || lower.includes('16 inch')) {
+  } else if (lower.includes('16-inch') || lower.includes('16 inch') || clean.includes('16 इंच')) {
     preview.items.push({ name: '16" JAI Patta', qty: 1, price: 2200 });
+  } else if (lower.includes('patta') || lower.includes('kamani') || clean.includes('पत्ता') || clean.includes('कमानी')) {
+    const pQty = lower.includes('2') || lower.includes('do') || clean.includes('दो') ? 2 : 1;
+    preview.items.push({ name: 'JAI Patta (14" or 16"?)', qty: pQty, price: 1800 });
   }
-  if (lower.includes('bosch') || lower.includes('boss') || lower.includes('bosh') || lower.includes('filter')) {
-    const qty = lower.includes('3') ? 3 : lower.includes('2') || lower.includes('do') ? 2 : lower.includes('4') ? 4 : 1;
-    preview.items.push({ name: 'Bosch Filter', qty, price: 240 });
+
+  if (lower.includes('bosch') || lower.includes('boss') || lower.includes('bosh') || lower.includes('filter') || clean.includes('फ़िल्टर')) {
+    const qty = lower.includes('3') || lower.includes('teen') || clean.includes('तीन') ? 3 : lower.includes('2') || lower.includes('do') || clean.includes('दो') ? 2 : 1;
+    const isHD = lower.includes('heavy') || lower.includes('hd') || clean.includes('हेवी');
+    preview.items.push({ name: isHD ? 'Bosch Filter (HD)' : 'Bosch Filter (Std)', qty, price: isHD ? 420 : 240 });
   }
-  if (lower.includes('belt') || lower.includes('dayco') || lower.includes('daiko')) {
-    preview.items.push({ name: 'Dayco Belt', qty: 2, price: 450 });
+
+  if (lower.includes('belt') || lower.includes('dayco') || lower.includes('daiko') || clean.includes('बेल्ट')) {
+    preview.items.push({ name: 'Dayco Fan Belt', qty: 2, price: 450 });
   }
-  if (lower.includes('dibbi')) {
+
+  if (lower.includes('dibbi') || clean.includes('डिब्बी')) {
     preview.items.push({ name: 'Dibbi', qty: 1, price: 40 });
   }
 
   // 3. Cash
-  const cashM = clean.match(/(?:paid|jama|rokad|diya)\s*(?:₹|rs\.?)?\s*(\d+)/i) || 
-                clean.match(/(\d+)\s*(?:cash|rokad|jama|diya)/i);
+  const cashM = clean.match(/(?:paid|jama|rokad|cash|diya|दिया|रोकड़|जमा)\s*(?:₹|rs\.?|रुपये)?\s*(\d+)/i) || 
+                clean.match(/(\d+)\s*(?:cash|rokad|jama|diya|रुपये|रोकड़|जमा)/i);
   if (cashM) {
     preview.cashPaid = parseInt(cashM[1], 10);
   }
 
   // 4. Udhaar
-  if (lower.includes('udhar') || lower.includes('udhaar') || lower.includes('baki') || lower.includes('khata')) {
+  if (
+    lower.includes('udhar') ||
+    lower.includes('udhaar') ||
+    lower.includes('baki') ||
+    lower.includes('khata') ||
+    lower.includes('lekar gaya') ||
+    lower.includes('leke gaya') ||
+    clean.includes('उधार') ||
+    clean.includes('बाकी') ||
+    clean.includes('खाता') ||
+    clean.includes('लेके गया') ||
+    clean.includes('लेकर गया')
+  ) {
     preview.hasUdhaar = true;
   }
 

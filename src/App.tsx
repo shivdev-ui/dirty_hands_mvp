@@ -13,13 +13,15 @@ import {
   ExtractedSaleItem,
   ExtractedReturnItem,
   ItemizedCalculationLine,
+  InventorySKU,
+  LiveEntitiesPreview,
 } from './types';
 import { getInitialAppState } from './data/seedData';
 import { repository } from './db/repository';
 import { FluidOrb } from './utils/fluidOrb';
 import { soundEngine } from './utils/audioSynth';
 import { speechHandler } from './utils/speech';
-import { extractStructuredCommand } from './utils/nlpParser';
+import { extractStructuredCommand, extractLiveEntities } from './utils/nlpParser';
 import { computeDeterministicMath } from './utils/ledgerEngine';
 import { formatINR } from './utils/format';
 import { buildWhatsAppInvoiceUrl } from './utils/whatsapp';
@@ -66,6 +68,8 @@ const MainApp: React.FC = () => {
   const [liveKickerText, setLiveKickerText] = useState<string>('');
   const [liveMathStripHtml, setLiveMathStripHtml] = useState<string | null>(null);
   const [liveTimerHint, setLiveTimerHint] = useState<string>('');
+  const [liveEntities, setLiveEntities] = useState<LiveEntitiesPreview | null>(null);
+  const [customChips, setCustomChips] = useState<any[] | null>(null);
 
   // 5-Second Listening Ring Countdown State
   const [isListeningRingActive, setIsListeningRingActive] = useState<boolean>(false);
@@ -232,6 +236,8 @@ const MainApp: React.FC = () => {
     setLiveStep('idle');
     stopListenRing();
     stopLiveVoiceSession();
+    setLiveEntities(null);
+    setCustomChips(null);
 
     // Clear demo timers
     demoTimersRef.current.forEach((t) => clearTimeout(t));
@@ -412,7 +418,7 @@ const MainApp: React.FC = () => {
         closeLiveVoice();
         setCurrentScreen('counter');
         showUndoBanner();
-      }, 650);
+      }, 350);
     },
     [appState, closeLiveVoice, showUndoBanner, stopListenRing]
   );
@@ -480,6 +486,114 @@ const MainApp: React.FC = () => {
     [appState.inventory, commitTransactionAtomic, parkInReview, startListenRing, stopListenRing]
   );
 
+  // Resolve ambiguous product candidate (e.g. 14-inch vs 16-inch JAI Patta)
+  const resolveAmbiguousProduct = useCallback(
+    (
+      cand: InventorySKU,
+      qty: number,
+      targetParty: PartyAccount,
+      parsed: StrictParsedCommand,
+      rawText: string
+    ) => {
+      stopListenRing();
+      speechHandler.stopListening();
+      setCustomChips(null);
+
+      const resolvedSale: ExtractedSaleItem = {
+        rawAlias: cand.name,
+        resolvedSku: cand.id,
+        resolvedQuantity: qty,
+        resolvedName: cand.name,
+        unitPrice: cand.rate,
+        total: cand.rate * qty,
+      };
+
+      const resolvedParsed: StrictParsedCommand = {
+        ...parsed,
+        sales: [resolvedSale],
+        ambiguousItem: undefined,
+        isZeroValue: false,
+      };
+
+      setLiveEntities({
+        party: targetParty.name,
+        items: [{ name: cand.name, qty, price: cand.rate }],
+        hasUdhaar: true,
+      });
+
+      proceedWithMatchedParty(targetParty, resolvedParsed, rawText);
+    },
+    [proceedWithMatchedParty, stopListenRing]
+  );
+
+  // Handle party & product disambiguation pipeline
+  const handlePartyAndProductResolution = useCallback(
+    (targetParty: PartyAccount, parsed: StrictParsedCommand, text: string) => {
+      // Check for ambiguous product / variant crosscheck (e.g. 14-inch vs 16-inch JAI Patta)
+      if (parsed.ambiguousItem && parsed.ambiguousItem.candidates.length > 1) {
+        const amb = parsed.ambiguousItem;
+        const c1 = amb.candidates[0];
+        const c2 = amb.candidates[1];
+        pendingContextRef.current = { parsed, rawText: text, targetParty };
+        setLiveStep('disambiguate');
+        orbsRef.current.hero?.setMode('cool', 0.65);
+        setLiveKickerText(`Clarifying Product · ${amb.rawAlias}`);
+        setLiveCaptionHtml(
+          `“<span class="entity-bold">${c1.name} (${formatINR(c1.rate)})</span> or <span class="entity-bold">${c2.name} (${formatINR(c2.rate)})</span>?”`
+        );
+        setLiveMathStripHtml(null);
+        setLiveTimerHint('Speaking question… choose variant or speak 14 / 16');
+
+        const variantChips = amb.candidates.map((cand) => ({
+          label: cand.name,
+          meta: formatINR(cand.rate),
+          metaTone: 'emerald' as const,
+          onClick: () => {
+            resolveAmbiguousProduct(cand, amb.quantity, targetParty, parsed, text);
+          },
+        }));
+        setCustomChips(variantChips);
+
+        soundEngine.speakPrompt(`${c1.name} or ${c2.name}?`, () => {
+          startListenRing(5, '#38BDF8', () => {
+            parkInReview(`Product clarification timeout · ${amb.rawAlias}`, text);
+          });
+
+          speechHandler.startListening((ans) => {
+            const low = ans.toLowerCase();
+            if (
+              low.includes('14') ||
+              low.includes('first') ||
+              low.includes('1') ||
+              low.includes(c1.name.toLowerCase()) ||
+              low.includes('std')
+            ) {
+              stopListenRing();
+              speechHandler.stopListening();
+              resolveAmbiguousProduct(c1, amb.quantity, targetParty, parsed, text);
+            } else if (
+              low.includes('16') ||
+              low.includes('second') ||
+              low.includes('2') ||
+              low.includes(c2.name.toLowerCase()) ||
+              low.includes('heavy') ||
+              low.includes('hd')
+            ) {
+              stopListenRing();
+              speechHandler.stopListening();
+              resolveAmbiguousProduct(c2, amb.quantity, targetParty, parsed, text);
+            }
+          });
+        });
+        return;
+      }
+
+      // No ambiguous item -> proceed directly
+      proceedWithMatchedParty(targetParty, parsed, text);
+    },
+    [parkInReview, proceedWithMatchedParty, resolveAmbiguousProduct, startListenRing, stopListenRing]
+  );
+
   // Master Hinglish Command Processor (Groq API + Upgraded Local Hinglish Fallback)
   const handleCustomCommand = useCallback(
     async (raw: string) => {
@@ -491,13 +605,18 @@ const MainApp: React.FC = () => {
       setLiveKickerText('Resolving with Groq / Hinglish Engine…');
       setLiveCaptionHtml(`“${text}”`);
 
+      // Update live entity preview with recognized text
+      const preview = extractLiveEntities(text);
+      setLiveEntities(preview);
+
       // Extract structured command with Groq LLaMA 3.3 70B or smart local fallback
       const parsed = await extractStructuredCommand(text, appState.inventory, appState.parties);
 
       // Guardrail: Never commit ₹0 transaction!
       if (
         parsed.isZeroValue ||
-        (parsed.returns.length === 0 &&
+        (!parsed.ambiguousItem &&
+          parsed.returns.length === 0 &&
           parsed.sales.length === 0 &&
           (!parsed.payment || parsed.payment.amount === 0))
       ) {
@@ -535,12 +654,28 @@ const MainApp: React.FC = () => {
         setLiveMathStripHtml(null);
         setLiveTimerHint('Speaking prompt… mic opens automatically');
 
+        const partyChips = matchingParties.map((p) => {
+          const overdue = p.overdue ?? (p.overdueDays >= 15 ? p.balance : 0);
+          return {
+            label: p.name,
+            meta: overdue > 0 ? `${formatINR(overdue)} overdue` : '₹0 due',
+            metaTone: (overdue > 0 ? 'amber' : 'emerald') as 'amber' | 'emerald',
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              handlePartyAndProductResolution(p, parsed, text);
+            },
+          };
+        });
+        setCustomChips(partyChips);
+
         soundEngine.speakPrompt(`${matchingParties[0].name} or ${matchingParties[1].name}?`, () => {
           startListenRing(5, '#38BDF8', () => {
             parkInReview('Disambiguation timeout · Parked in review', text);
           });
 
-          // Auto-reopen mic to listen for "Suresh Auto" or "Suresh Kumar"
+          // Auto-reopen mic to listen for matching party names
           speechHandler.startListening((cand) => {
             const low = cand.toLowerCase();
             if (
@@ -550,11 +685,13 @@ const MainApp: React.FC = () => {
             ) {
               stopListenRing();
               speechHandler.stopListening();
-              proceedWithMatchedParty(matchingParties[0], parsed, text);
+              setCustomChips(null);
+              handlePartyAndProductResolution(matchingParties[0], parsed, text);
             } else if (low.includes('kumar') || low.includes('2')) {
               stopListenRing();
               speechHandler.stopListening();
-              proceedWithMatchedParty(matchingParties[1], parsed, text);
+              setCustomChips(null);
+              handlePartyAndProductResolution(matchingParties[1], parsed, text);
             }
           });
         });
@@ -581,9 +718,16 @@ const MainApp: React.FC = () => {
         };
       }
 
-      await proceedWithMatchedParty(targetParty, parsed, text);
+      handlePartyAndProductResolution(targetParty, parsed, text);
     },
-    [appState.inventory, appState.parties, parkInReview, proceedWithMatchedParty, startListenRing, stopListenRing]
+    [
+      appState.inventory,
+      appState.parties,
+      handlePartyAndProductResolution,
+      parkInReview,
+      startListenRing,
+      stopListenRing,
+    ]
   );
 
   // Language toggle for speech recognition (en-IN Hinglish vs hi-IN Hindi)
@@ -603,11 +747,13 @@ const MainApp: React.FC = () => {
     setIsDemoRunning(false);
     setLiveStep('dictating');
     setLiveTranscript('');
+    setLiveEntities(null);
+    setCustomChips(null);
     orbsRef.current.hero?.setMode('cool', 0.82);
     soundEngine.playTone('open');
 
-    setLiveKickerText('Live Microphone Active · Speak in Hinglish or Hindi');
-    setLiveCaptionHtml('“Listening… speak counter command in Hindi or English”');
+    setLiveKickerText('Live Microphone Active · Auto-Detecting Language');
+    setLiveCaptionHtml('“Listening… speak counter command in Hinglish, Hindi, or English”');
     setLiveMathStripHtml(null);
     setLiveTimerHint('Mic open · Fluid orb reacts to your voice · 1.2s pause auto-submits');
 
@@ -624,6 +770,10 @@ const MainApp: React.FC = () => {
           .replace(/\b(cash|jama|diya|रुपये|रोकड़)\b/gi, '<span class="entity-cash">$1</span>')
           .replace(/\b(udhaar|udhar|baki|उधार|खाता|बाकी)\b/gi, '<span class="entity-udhaar">$1</span>');
         setLiveCaptionHtml(`“${highlighted}”`);
+
+        // Real-time live entity extraction for badge strip
+        const preview = extractLiveEntities(interimText);
+        setLiveEntities(preview);
       },
       (finalText) => {
         setLiveTranscript(finalText);
@@ -637,12 +787,13 @@ const MainApp: React.FC = () => {
       }
     );
 
-    // 2. Initialize Web Audio visualizer stream in background (without blocking speech)
+    // 2. Initialize Web Audio visualizer stream in background & attach to speechHandler for Whisper turbo
     if (navigator.mediaDevices?.getUserMedia) {
       navigator.mediaDevices
         .getUserMedia({ audio: true })
         .then((stream) => {
           micStreamRef.current = stream;
+          speechHandler.attachMediaStream(stream);
           const AC = window.AudioContext || (window as any).webkitAudioContext;
           const ctx = new AC();
           const src = ctx.createMediaStreamSource(stream);
@@ -683,9 +834,19 @@ const MainApp: React.FC = () => {
         showToast('Speak your counter command or click any sample prompt below!');
       }
     } else if (liveStep === 'disambiguate') {
-      if (pendingContextRef.current.parsed && pendingContextRef.current.rawText) {
-        const party = appState.parties.find((p) => p.id === 'suresh-auto') as PartyAccount;
-        proceedWithMatchedParty(party, pendingContextRef.current.parsed, pendingContextRef.current.rawText);
+      const ctx = pendingContextRef.current;
+      if (ctx.parsed?.ambiguousItem && ctx.targetParty) {
+        const cand = ctx.parsed.ambiguousItem.candidates[0];
+        resolveAmbiguousProduct(
+          cand,
+          ctx.parsed.ambiguousItem.quantity,
+          ctx.targetParty,
+          ctx.parsed,
+          ctx.rawText || ''
+        );
+      } else if (ctx.parsed && ctx.rawText) {
+        const party = ctx.targetParty || appState.parties.find((p) => p.id === 'suresh-auto') || appState.parties[0];
+        proceedWithMatchedParty(party, ctx.parsed, ctx.rawText);
       } else {
         goToDemoStep('pushback');
       }
@@ -861,7 +1022,7 @@ const MainApp: React.FC = () => {
         closeLiveVoice();
         setCurrentScreen('counter');
         showUndoBanner();
-      }, 650);
+      }, 350);
     },
     [stopListenRing, appState, closeLiveVoice, showUndoBanner]
   );
@@ -1228,7 +1389,7 @@ const MainApp: React.FC = () => {
         captionHtml={liveCaptionHtml}
         kickerText={liveKickerText}
         mathStripHtml={liveMathStripHtml}
-        chips={liveChips}
+        chips={customChips || liveChips}
         timerHint={liveTimerHint}
         realMicActive={realMicActive}
         isListeningRingActive={isListeningRingActive}
@@ -1236,6 +1397,7 @@ const MainApp: React.FC = () => {
         ringColorHex={ringColorHex}
         heroCanvasRef={heroCanvasRef}
         liveTranscript={liveTranscript}
+        liveEntities={liveEntities}
         speechLang={speechLang}
         onToggleSpeechLang={handleToggleSpeechLang}
         onClose={closeLiveVoice}

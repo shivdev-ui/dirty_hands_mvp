@@ -124,6 +124,12 @@ export interface ExtractedCredit {
   isRemainder: boolean;
 }
 
+export interface AmbiguousItemDisambiguation {
+  rawAlias: string;
+  quantity: number;
+  candidates: InventorySKU[];
+}
+
 export interface StrictParsedCommand {
   rawTranscript: string;
   cleanedTranscript: string;
@@ -136,6 +142,7 @@ export interface StrictParsedCommand {
   confidence: number;
   modelUsed: 'GROQ_LLAMA_3.3_70B' | 'SMART_LOCAL_HINGLISH';
   isZeroValue?: boolean;
+  ambiguousItem?: AmbiguousItemDisambiguation;
   justInTimeParty?: {
     name: string;
     isNew: boolean;
@@ -202,6 +209,13 @@ export interface NeedsReviewItem {
   rawTranscript: string;
   reason: 'ZERO_VALUE_OR_UNRESOLVED' | 'IGNORED_DISAMBIGUATION' | 'IGNORED_CREDIT_PUSHBACK' | 'UNRESOLVED_ALIAS';
   partialData: any;
+}
+
+export interface LiveEntitiesPreview {
+  party?: string;
+  items: { name: string; qty: number; price?: number }[];
+  cashPaid?: number;
+  hasUdhaar?: boolean;
 }
 
 export interface AppState {

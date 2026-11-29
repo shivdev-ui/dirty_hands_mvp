@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { LiveStep } from '../types';
+import { LiveStep, LiveEntitiesPreview } from '../types';
 
 interface ChipAction {
   label: string;
@@ -23,6 +23,7 @@ interface GeminiLiveOverlayProps {
   ringColorHex: string;
   heroCanvasRef: React.RefObject<HTMLCanvasElement>;
   liveTranscript?: string;
+  liveEntities?: LiveEntitiesPreview | null;
   speechLang?: 'en-IN' | 'hi-IN';
   onToggleSpeechLang?: () => void;
   onClose: () => void;
@@ -45,6 +46,7 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   ringColorHex,
   heroCanvasRef,
   liveTranscript,
+  liveEntities,
   speechLang = 'en-IN',
   onToggleSpeechLang,
   onClose,
@@ -218,6 +220,119 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
           dangerouslySetInnerHTML={{ __html: captionHtml }}
         ></div>
 
+        {/* Real-time Extracted Entities Ribbon (Party in Cyan #38BDF8, Items in White #FFFFFF, Cash in Emerald #10B981, Udhaar in Amber #F59E0B) */}
+        {liveEntities &&
+          (liveEntities.party ||
+            (liveEntities.items && liveEntities.items.length > 0) ||
+            (liveEntities.cashPaid && liveEntities.cashPaid > 0) ||
+            liveEntities.hasUdhaar) && (
+            <div
+              id="live-entity-pills"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                marginTop: '12px',
+                marginBottom: '8px',
+                animation: 'fadeIn 0.25s ease-out',
+              }}
+            >
+              {liveEntities.party && (
+                <div
+                  className="live-entity-pill party-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 12px',
+                    borderRadius: '9999px',
+                    background: 'rgba(56, 189, 248, 0.15)',
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    color: '#38BDF8',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    backdropFilter: 'blur(8px)',
+                  }}
+                >
+                  <span style={{ fontSize: '10px', opacity: 0.75, letterSpacing: '0.04em' }}>PARTY</span>
+                  <span>{liveEntities.party}</span>
+                </div>
+              )}
+
+              {liveEntities.items &&
+                liveEntities.items.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className="live-entity-pill item-pill"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '4px 12px',
+                      borderRadius: '9999px',
+                      background: 'rgba(255, 255, 255, 0.12)',
+                      border: '1px solid rgba(255, 255, 255, 0.35)',
+                      color: '#FFFFFF',
+                      fontSize: '12px',
+                      fontWeight: 500,
+                      backdropFilter: 'blur(8px)',
+                    }}
+                  >
+                    <span style={{ fontSize: '10px', opacity: 0.75, letterSpacing: '0.04em' }}>ITEM</span>
+                    <span>
+                      {item.qty}× {item.name}
+                    </span>
+                  </div>
+                ))}
+
+              {liveEntities.cashPaid !== undefined && liveEntities.cashPaid > 0 && (
+                <div
+                  className="live-entity-pill cash-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 12px',
+                    borderRadius: '9999px',
+                    background: 'rgba(16, 185, 129, 0.15)',
+                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                    color: '#10B981',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    backdropFilter: 'blur(8px)',
+                  }}
+                >
+                  <span style={{ fontSize: '10px', opacity: 0.75, letterSpacing: '0.04em' }}>CASH</span>
+                  <span>₹{liveEntities.cashPaid.toLocaleString('en-IN')}</span>
+                </div>
+              )}
+
+              {liveEntities.hasUdhaar && (
+                <div
+                  className="live-entity-pill udhaar-pill"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '4px 12px',
+                    borderRadius: '9999px',
+                    background: 'rgba(245, 158, 11, 0.15)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#F59E0B',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    backdropFilter: 'blur(8px)',
+                  }}
+                >
+                  <span style={{ fontSize: '10px', opacity: 0.75, letterSpacing: '0.04em' }}>TERMS</span>
+                  <span>Udhaar (Credit)</span>
+                </div>
+              )}
+            </div>
+          )}
+
         {/* Optional Horizontal Deterministic Math Strip (Step 3) */}
         {mathStripHtml && (
           <div
@@ -270,26 +385,27 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 ></span>
                 <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
                   {realMicActive
-                    ? '🎙️ Microphone Active · Speak in Hinglish / Hindi'
+                    ? '🎙️ Microphone Active · Speak in Hinglish, Hindi, or English'
                     : '🎙️ Mic Standby · Click orb or speak'}
                 </span>
               </div>
-              {onToggleSpeechLang && (
-                <button
-                  type="button"
-                  onClick={onToggleSpeechLang}
-                  className="glass-chip"
-                  style={{
-                    fontSize: '11px',
-                    padding: '2px 8px',
-                    borderRadius: '6px',
-                    cursor: 'pointer',
-                  }}
-                  title="Toggle between Indian English/Hinglish and Hindi speech recognition"
-                >
-                  🇮🇳 {speechLang === 'hi-IN' ? 'Hindi (हिन्दी)' : 'Hinglish (en-IN)'} ⇄
-                </button>
-              )}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  color: 'var(--text-secondary)',
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  padding: '3px 8px',
+                  borderRadius: '6px',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                }}
+                title="Multilingual auto-detection active: Hinglish, Hindi, English"
+              >
+                <span>🌐</span>
+                <span>Auto-Detect Language</span>
+              </div>
             </div>
 
             <form
