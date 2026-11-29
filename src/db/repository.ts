@@ -194,7 +194,7 @@ export const repository = {
 
       // 4. Log transaction
       const newTx: StreamTransaction = {
-        id: 'TXN-' + Math.floor(405 + Math.random() * 80),
+        id: 'TXN-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase(),
         party: rev.partyName,
         time: 'Just now',
         summary: `${rev.qty}× ${rev.skuName} (Verified)`,

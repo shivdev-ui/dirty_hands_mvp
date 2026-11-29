@@ -8,6 +8,7 @@ import {
   Party,
   StockItem,
   AmbiguousItemDisambiguation,
+  LiveEntitiesPreview,
 } from '../types';
 
 export interface VisualToken {
@@ -16,13 +17,6 @@ export interface VisualToken {
   strikethrough?: boolean;
   highlightText?: string;
   badgeLabel?: string;
-}
-
-export interface LiveEntitiesPreview {
-  party?: string;
-  items: { name: string; qty: number; price?: number }[];
-  cashPaid?: number;
-  hasUdhaar?: boolean;
 }
 
 // Hindi number words mapping (Roman Hinglish + Devanagari Hindi)
@@ -660,7 +654,7 @@ export function parseSmartLocalHinglish(
     credit = {
       type: 'UDHAAR',
       slangUsed: lower.includes('udhar') || stripped.includes('उधार') ? 'udhar' : 'leke gaya',
-      isRemainder: lower.includes('rest') || lower.includes('baki') || Boolean(payment) || !payment,
+      isRemainder: lower.includes('rest') || lower.includes('baki') || stripped.includes('बाकी') || Boolean(payment),
     };
     intents.push('CREDIT');
   }

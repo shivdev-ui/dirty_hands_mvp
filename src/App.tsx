@@ -49,7 +49,7 @@ const MainApp: React.FC = () => {
   const [lastUndoSnapshot, setLastUndoSnapshot] = useState<AppState | null>(null);
   const lastUndoSnapshotRef = useRef<AppState | null>(null);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
-  const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
+  const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('hi-IN');
 
   // View & Screen Navigation State
   const [currentView, setCurrentView] = useState<StudioView>('desktop');
@@ -117,6 +117,7 @@ const MainApp: React.FC = () => {
   const undoTimerRef = useRef<any>(null);
   const toastTimerRef = useRef<any>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
+  const micAudioContextRef = useRef<AudioContext | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const micDataArrayRef = useRef<Uint8Array | null>(null);
   const isLiveOpenRef = useRef<boolean>(isLiveOpen);
@@ -248,6 +249,14 @@ const MainApp: React.FC = () => {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
       micStreamRef.current = null;
     }
+    if (micAudioContextRef.current && micAudioContextRef.current.state !== 'closed') {
+      try {
+        micAudioContextRef.current.close();
+      } catch (_) {}
+      micAudioContextRef.current = null;
+    }
+    micAnalyserRef.current = null;
+    micDataArrayRef.current = null;
     setRealMicActive(false);
   }, []);
 
@@ -275,7 +284,7 @@ const MainApp: React.FC = () => {
       const ctx = pendingContextRef.current;
       const party = ctx?.targetParty?.name || ctx?.parsed?.customerQuery || 'Unresolved Counter Party';
       const item: ReviewQueueItem = {
-        id: 'REV-' + Math.floor(30 + Math.random() * 60),
+        id: 'REV-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase(),
         time: 'Just now',
         reason,
         quoteHtml: `<span class="uncertain-mark">${rawText}</span>`,
@@ -387,16 +396,25 @@ const MainApp: React.FC = () => {
         );
       }
 
+      let summaryText = summaryParts.join(' · ');
+      if (!summaryText) {
+        if (math.cashPaid > 0 && parsed.sales.length === 0 && parsed.returns.length === 0) {
+          summaryText = `Payment Received · ${formatINR(math.cashPaid)}`;
+        } else {
+          summaryText = 'Counter Transaction';
+        }
+      }
+
       const newTx: StreamTransaction = {
-        id: 'TXN-' + Math.floor(410 + Math.random() * 80),
+        id: 'TXN-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase(),
         party: targetParty.name,
         time: 'Just now',
-        summary: summaryParts.join(' · ') || 'Counter Transaction',
+        summary: summaryText,
         cashDelta: math.cashPaid,
         udhaarDelta: math.netUdhaar,
         fresh: true,
         lines,
-        totalLabel: math.netUdhaar > 0 ? 'Net Udhaar' : 'Settled in Cash',
+        totalLabel: math.netUdhaar > 0 ? 'Net Udhaar' : (math.grossPayable === 0 && math.cashPaid > 0 ? 'Cash Received' : 'Settled in Cash'),
         totalValue: math.netUdhaar > 0 ? `+${formatINR(math.netUdhaar)}` : formatINR(math.cashPaid),
         totalTone: (math.netUdhaar > 0 ? 'amber' : 'emerald') as 'amber' | 'emerald',
         transcript: rawText,
@@ -431,10 +449,14 @@ const MainApp: React.FC = () => {
 
       setAppState(updated);
       setLiveKickerText('Atomic Commit Verified');
+      const captionAmounts = [
+        math.cashPaid > 0 ? `<span class="c-emerald">+${formatINR(math.cashPaid)} cash</span>` : '',
+        math.netUdhaar > 0 ? `<span class="c-amber">+${formatINR(math.netUdhaar)} udhaar</span>` : '',
+        math.netUdhaar < 0 ? `<span class="c-emerald">-${formatINR(Math.abs(math.netUdhaar))} udhaar cleared</span>` : '',
+      ].filter(Boolean).join(' · ');
+
       setLiveCaptionHtml(
-        `Logged for <span class="entity-bold">${targetParty.name}</span> — ${
-          math.cashPaid > 0 ? `<span class="c-emerald">+${formatINR(math.cashPaid)} cash</span>` : ''
-        } ${math.netUdhaar > 0 ? `<span class="c-amber">+${formatINR(math.netUdhaar)} udhaar</span>` : ''}`
+        `Logged for <span class="entity-bold">${targetParty.name}</span>${captionAmounts ? ` — ${captionAmounts}` : ''}`
       );
 
       setTimeout(() => {
@@ -701,16 +723,30 @@ const MainApp: React.FC = () => {
           // Auto-reopen mic to listen for matching party names
           speechHandler.startListening((cand) => {
             const low = cand.toLowerCase();
+            const p0Name = matchingParties[0].name.toLowerCase();
+            const p1Name = matchingParties[1].name.toLowerCase();
+            const p0Parts = p0Name.split(' ');
+            const p1Parts = p1Name.split(' ');
+
             if (
-              low.includes(matchingParties[0].name.toLowerCase().split(' ')[0]) ||
-              low.includes('auto') ||
+              low.includes(p0Name) ||
+              p0Parts.some((part) => part.length >= 3 && low.includes(part)) ||
+              low.includes('first') ||
+              low.includes('pehla') ||
               low.includes('1')
             ) {
               stopListenRing();
               speechHandler.stopListening();
               setCustomChips(null);
               handlePartyAndProductResolution(matchingParties[0], parsed, text);
-            } else if (low.includes('kumar') || low.includes('2')) {
+            } else if (
+              low.includes(p1Name) ||
+              p1Parts.some((part) => part.length >= 3 && low.includes(part)) ||
+              low.includes('second') ||
+              low.includes('doosra') ||
+              low.includes('dusra') ||
+              low.includes('2')
+            ) {
               stopListenRing();
               speechHandler.stopListening();
               setCustomChips(null);
@@ -813,6 +849,17 @@ const MainApp: React.FC = () => {
     );
 
     // 2. Initialize Web Audio visualizer stream in background & attach to speechHandler for Whisper turbo
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    if (micAudioContextRef.current && micAudioContextRef.current.state !== 'closed') {
+      try {
+        micAudioContextRef.current.close();
+      } catch (_) {}
+      micAudioContextRef.current = null;
+    }
+
     if (navigator.mediaDevices?.getUserMedia) {
       navigator.mediaDevices
         .getUserMedia({ audio: true })
@@ -821,6 +868,7 @@ const MainApp: React.FC = () => {
           speechHandler.attachMediaStream(stream);
           const AC = window.AudioContext || (window as any).webkitAudioContext;
           const ctx = new AC();
+          micAudioContextRef.current = ctx;
           const src = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 128;
