@@ -49,6 +49,12 @@ export class SpeechHandler {
   public async finishAndSubmit(): Promise<void> {
     if (!this.isListening && !this.currentTranscript && this.audioChunks.length === 0) return;
 
+    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
+      try {
+        this.mediaRecorder.requestData();
+      } catch (_) {}
+    }
+
     let textToSubmit = this.currentTranscript;
 
     // Check if Groq Whisper is available for audio transcription
@@ -56,9 +62,11 @@ export class SpeechHandler {
     if (apiKey && this.audioChunks.length > 0) {
       try {
         const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
-        const whisperText = await this.transcribeWithWhisper(blob);
-        if (whisperText && whisperText.trim()) {
-          textToSubmit = whisperText.trim();
+        if (blob.size > 1000) {
+          const whisperText = await this.transcribeWithWhisper(blob);
+          if (whisperText && whisperText.trim()) {
+            textToSubmit = whisperText.trim();
+          }
         }
       } catch (e) {
         console.warn('Whisper finish error:', e);

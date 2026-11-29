@@ -174,49 +174,112 @@ Rules:
   "justInTimeItem": { "name": string, "price": number, "qty": number, "isNew": boolean } | null
 }`;
 
-  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: transcript },
-      ],
-      response_format: { type: 'json_object' },
-      temperature: 0.1,
-    }),
-  });
+  const candidateModels = [
+    'qwen/qwen3.8-27b',
+    'openai/gpt-oss-120b',
+    'llama-3.3-70b-versatile',
+    'llama-3.1-70b-versatile',
+    'openai/gpt-oss-20b',
+  ];
 
-  if (!response.ok) {
-    throw new Error(`Groq HTTP error ${response.status}: ${await response.text()}`);
+  let rawData: any = null;
+  let activeModelUsed = 'qwen/qwen3.8-27b';
+
+  for (const model of candidateModels) {
+    try {
+      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: transcript },
+          ],
+          response_format: { type: 'json_object' },
+          temperature: 0.1,
+        }),
+      });
+
+      if (response.ok) {
+        rawData = await response.json();
+        activeModelUsed = model;
+        break;
+      }
+    } catch (_) {}
   }
 
-  const data = await response.json();
-  const parsed = JSON.parse(data.choices[0].message.content);
+  if (!rawData || !rawData.choices?.[0]?.message?.content) {
+    throw new Error('Groq candidate models unavailable or returned non-200');
+  }
 
-  const returns: ExtractedReturnItem[] = (parsed.returns || []).map((r: any) => ({
-    rawAlias: r.itemAlias || 'Unknown Return',
-    quantity: r.quantity || 1,
-    resolvedSku: r.resolvedSku || undefined,
-    unitPrice: r.unitPrice || undefined,
-    total: r.unitPrice ? r.unitPrice * (r.quantity || 1) : undefined,
-  }));
+  const parsed = JSON.parse(rawData.choices[0].message.content);
 
-  const sales: ExtractedSaleItem[] = (parsed.sales || []).map((s: any) => ({
-    rawAlias: s.itemAlias || 'Unknown Item',
-    initialQuantity: s.initialQuantity || undefined,
-    resolvedQuantity: s.resolvedQuantity || 1,
-    hasCorrection: Boolean(s.hasCorrection),
-    resolvedSku: s.resolvedSku || undefined,
-    resolvedName: s.itemAlias,
-    unitPrice: s.unitPrice || undefined,
-    total: s.unitPrice ? s.unitPrice * (s.resolvedQuantity || 1) : undefined,
-    isJustInTime: Boolean(s.isJustInTime),
-  }));
+  const returns: ExtractedReturnItem[] = (parsed.returns || []).map((r: any) => {
+    let skuId = r.resolvedSku || undefined;
+    let unitPrice = r.unitPrice || undefined;
+    let resolvedName = r.itemAlias || 'Unknown Return';
+
+    if (stockInventory && stockInventory.length > 0) {
+      const matched = stockInventory.find(
+        (inv) =>
+          (skuId && (inv.id === skuId || inv.code === skuId || inv.sku === skuId)) ||
+          inv.name.toLowerCase().includes((r.itemAlias || '').toLowerCase()) ||
+          (r.itemAlias || '').toLowerCase().includes(inv.name.toLowerCase())
+      );
+      if (matched) {
+        if (!skuId) skuId = matched.code || matched.id;
+        if (!unitPrice) unitPrice = matched.rate || matched.price;
+        resolvedName = matched.name;
+      }
+    }
+
+    const qty = r.quantity || 1;
+    return {
+      rawAlias: r.itemAlias || 'Unknown Return',
+      quantity: qty,
+      resolvedSku: skuId,
+      resolvedName,
+      unitPrice,
+      total: unitPrice ? unitPrice * qty : undefined,
+    };
+  });
+
+  const sales: ExtractedSaleItem[] = (parsed.sales || []).map((s: any) => {
+    let skuId = s.resolvedSku || undefined;
+    let unitPrice = s.unitPrice || undefined;
+    let resolvedName = s.itemAlias || 'Unknown Item';
+
+    if (stockInventory && stockInventory.length > 0) {
+      const matched = stockInventory.find(
+        (inv) =>
+          (skuId && (inv.id === skuId || inv.code === skuId || inv.sku === skuId)) ||
+          inv.name.toLowerCase().includes((s.itemAlias || '').toLowerCase()) ||
+          (s.itemAlias || '').toLowerCase().includes(inv.name.toLowerCase())
+      );
+      if (matched) {
+        if (!skuId) skuId = matched.code || matched.id;
+        if (!unitPrice) unitPrice = matched.rate || matched.price;
+        resolvedName = matched.name;
+      }
+    }
+
+    const qty = s.resolvedQuantity || 1;
+    return {
+      rawAlias: s.itemAlias || 'Unknown Item',
+      initialQuantity: s.initialQuantity || undefined,
+      resolvedQuantity: qty,
+      hasCorrection: Boolean(s.hasCorrection),
+      resolvedSku: skuId,
+      resolvedName,
+      unitPrice,
+      total: unitPrice ? unitPrice * qty : undefined,
+      isJustInTime: Boolean(s.isJustInTime),
+    };
+  });
 
   // Clean customerQuery if any stray openers remain
   let cleanCust = parsed.customerQuery ? stripConversationalOpeners(parsed.customerQuery) : 'Counter Customer';
