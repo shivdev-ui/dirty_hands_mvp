@@ -9,7 +9,7 @@ export class SpeechHandler {
   private isSpeaking: boolean = false;
   private silenceTimer: any = null;
   private currentTranscript: string = '';
-  private currentLang: 'en-IN' | 'hi-IN' = 'en-IN';
+  private currentLang: 'en-IN' | 'hi-IN' = 'hi-IN';
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
@@ -42,6 +42,38 @@ export class SpeechHandler {
       }
     } catch (e) {
       console.warn('MediaRecorder audio capture notice:', e);
+    }
+  }
+
+  // Proactively finish listening session and submit audio/transcript (used by VAD or timer)
+  public async finishAndSubmit(): Promise<void> {
+    if (!this.isListening && !this.currentTranscript && this.audioChunks.length === 0) return;
+
+    let textToSubmit = this.currentTranscript;
+
+    // Check if Groq Whisper is available for audio transcription
+    const apiKey = getGroqApiKey();
+    if (apiKey && this.audioChunks.length > 0) {
+      try {
+        const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
+        const whisperText = await this.transcribeWithWhisper(blob);
+        if (whisperText && whisperText.trim()) {
+          textToSubmit = whisperText.trim();
+        }
+      } catch (e) {
+        console.warn('Whisper finish error:', e);
+      }
+    }
+
+    const captured = this.stopListening();
+    if (!textToSubmit) {
+      textToSubmit = captured;
+    }
+
+    if (textToSubmit && textToSubmit.trim() && this.onAutoSubmit) {
+      this.onAutoSubmit(textToSubmit.trim());
+    } else if (this.onErrorCallback && !textToSubmit) {
+      this.onErrorCallback('Speech recognized empty. Please connect free Groq Key for Whisper, or click sample prompt!');
     }
   }
 
@@ -153,26 +185,8 @@ export class SpeechHandler {
 
         // Auto-submit after 1.2-second pause of silence
         if (this.silenceTimer) clearTimeout(this.silenceTimer);
-        this.silenceTimer = setTimeout(async () => {
-          if (this.isListening && (this.currentTranscript || this.audioChunks.length > 0)) {
-            let textToSubmit = this.currentTranscript;
-
-            // Attempt Whisper transcription if audio chunks were recorded
-            if (this.mediaRecorder && this.audioChunks.length > 0 && getGroqApiKey()) {
-              try {
-                const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
-                const whisperText = await this.transcribeWithWhisper(blob);
-                if (whisperText && whisperText.trim()) {
-                  textToSubmit = whisperText.trim();
-                }
-              } catch (_) {}
-            }
-
-            this.stopListening();
-            if (this.onAutoSubmit && textToSubmit) {
-              this.onAutoSubmit(textToSubmit);
-            }
-          }
+        this.silenceTimer = setTimeout(() => {
+          this.finishAndSubmit();
         }, 1200);
       }
     };
@@ -187,10 +201,8 @@ export class SpeechHandler {
           this.onErrorCallback('Microphone blocked by browser. Please allow microphone in browser URL bar.');
         }
       } else if (err === 'network') {
-        this.isListening = false;
-        if (this.onErrorCallback) {
-          this.onErrorCallback('Google Speech network unavailable. You can type or use Wispr Flow input.');
-        }
+        // Do not die on network error: Keep mediaRecorder active so Whisper or typing can work!
+        console.warn('Google Speech network unavailable. MediaRecorder buffer remains active.');
       } else if (err === 'audio-capture') {
         this.isListening = false;
         if (this.onErrorCallback) {
@@ -203,9 +215,7 @@ export class SpeechHandler {
     rec.onend = () => {
       // If we had a transcript waiting when recognition closed, submit it
       if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
-        const textToSubmit = this.currentTranscript;
-        this.stopListening();
-        this.onAutoSubmit(textToSubmit);
+        this.finishAndSubmit();
         return;
       }
 

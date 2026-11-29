@@ -119,6 +119,12 @@ const MainApp: React.FC = () => {
   const micStreamRef = useRef<MediaStream | null>(null);
   const micAnalyserRef = useRef<AnalyserNode | null>(null);
   const micDataArrayRef = useRef<Uint8Array | null>(null);
+  const isLiveOpenRef = useRef<boolean>(isLiveOpen);
+  isLiveOpenRef.current = isLiveOpen;
+  const liveStepRef = useRef<LiveStep>(liveStep);
+  liveStepRef.current = liveStep;
+  const vadSpokenRef = useRef<boolean>(false);
+  const vadLastActiveRef = useRef<number>(0);
 
   // Toast helper
   const showToast = useCallback((msg: string) => {
@@ -165,6 +171,21 @@ const MainApp: React.FC = () => {
           sum += micDataArrayRef.current[i];
         }
         micLevel = sum / micDataArrayRef.current.length / 90;
+
+        // Hardware Voice Activity Detection (VAD)
+        if (isLiveOpenRef.current && liveStepRef.current === 'dictating') {
+          if (micLevel > 0.12) {
+            vadSpokenRef.current = true;
+            vadLastActiveRef.current = Date.now();
+          } else if (
+            vadSpokenRef.current &&
+            Date.now() - vadLastActiveRef.current > 1300
+          ) {
+            // User finished speaking and paused for > 1.3s -> Auto-submit!
+            vadSpokenRef.current = false;
+            speechHandler.finishAndSubmit();
+          }
+        }
       }
 
       if (orbs.resting && restingCanvasRef.current) orbs.resting.render(timeSec, micLevel, isLight);
@@ -238,6 +259,8 @@ const MainApp: React.FC = () => {
     stopLiveVoiceSession();
     setLiveEntities(null);
     setCustomChips(null);
+    vadSpokenRef.current = false;
+    vadLastActiveRef.current = 0;
 
     // Clear demo timers
     demoTimersRef.current.forEach((t) => clearTimeout(t));
@@ -749,6 +772,8 @@ const MainApp: React.FC = () => {
     setLiveTranscript('');
     setLiveEntities(null);
     setCustomChips(null);
+    vadSpokenRef.current = false;
+    vadLastActiveRef.current = 0;
     orbsRef.current.hero?.setMode('cool', 0.82);
     soundEngine.playTone('open');
 
@@ -1400,6 +1425,7 @@ const MainApp: React.FC = () => {
         liveEntities={liveEntities}
         speechLang={speechLang}
         onToggleSpeechLang={handleToggleSpeechLang}
+        onOpenSettings={() => setIsSettingsOpen(true)}
         onClose={closeLiveVoice}
         onAdvanceStep={handleAdvanceLiveStep}
         onToggleRealMic={handleToggleRealMic}

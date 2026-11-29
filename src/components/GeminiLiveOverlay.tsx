@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LiveStep, LiveEntitiesPreview } from '../types';
+import { getGroqApiKey, setGroqApiKey } from '../utils/nlpParser';
 
 interface ChipAction {
   label: string;
@@ -26,6 +27,7 @@ interface GeminiLiveOverlayProps {
   liveEntities?: LiveEntitiesPreview | null;
   speechLang?: 'en-IN' | 'hi-IN';
   onToggleSpeechLang?: () => void;
+  onOpenSettings?: () => void;
   onClose: () => void;
   onAdvanceStep: () => void;
   onToggleRealMic: () => void;
@@ -47,8 +49,9 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   heroCanvasRef,
   liveTranscript,
   liveEntities,
-  speechLang = 'en-IN',
+  speechLang = 'hi-IN',
   onToggleSpeechLang,
+  onOpenSettings,
   onClose,
   onAdvanceStep,
   onToggleRealMic,
@@ -56,6 +59,9 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
 }) => {
   const [isCustomBarOpen, setIsCustomBarOpen] = useState<boolean>(true);
   const [customInputValue, setCustomInputValue] = useState<string>('');
+  const [showGroqInput, setShowGroqInput] = useState<boolean>(false);
+  const [groqKeyInput, setGroqKeyInput] = useState<string>(getGroqApiKey());
+  const [keySavedBadge, setKeySavedBadge] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Sync live microphone transcript into the command input in real time!
@@ -374,6 +380,8 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '6px',
                 padding: '0 4px 6px',
                 fontSize: '12px',
               }}
@@ -385,28 +393,93 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 ></span>
                 <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
                   {realMicActive
-                    ? '🎙️ Microphone Active · Speak in Hinglish, Hindi, or English'
+                    ? '🎙️ Microphone Active · Speak in Hinglish or Hindi'
                     : '🎙️ Mic Standby · Click orb or speak'}
                 </span>
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowGroqInput((prev) => !prev)}
+                  className="glass-chip"
+                  style={{
+                    fontSize: '11px',
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    color: getGroqApiKey() ? '#10B981' : '#F59E0B',
+                    borderColor: getGroqApiKey() ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.4)',
+                  }}
+                  title="Configure Groq API Key for Whisper Large v3 Turbo"
+                >
+                  {getGroqApiKey() ? '⚡ Whisper Turbo Active' : '🔑 Connect Free Groq Key'}
+                </button>
+                {onToggleSpeechLang && (
+                  <button
+                    type="button"
+                    onClick={onToggleSpeechLang}
+                    className="glass-chip"
+                    style={{
+                      fontSize: '11px',
+                      padding: '2px 8px',
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                    }}
+                    title="Toggle between Indian Hindi and Hinglish speech recognition"
+                  >
+                    🇮🇳 {speechLang === 'hi-IN' ? 'Hindi (हिन्दी)' : 'Hinglish (en-IN)'} ⇄
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Collapsible Inline Groq Key Connection Box */}
+            {showGroqInput && (
               <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  fontSize: '11px',
-                  color: 'var(--text-secondary)',
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  padding: '3px 8px',
-                  borderRadius: '6px',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  gap: '8px',
+                  padding: '8px 12px',
+                  background: 'rgba(13, 15, 20, 0.95)',
+                  border: '1px solid rgba(56, 189, 248, 0.3)',
+                  borderRadius: '10px',
+                  marginBottom: '10px',
+                  animation: 'fadeIn 0.2s ease-out',
                 }}
-                title="Multilingual auto-detection active: Hinglish, Hindi, English"
               >
-                <span>🌐</span>
-                <span>Auto-Detect Language</span>
+                <input
+                  type="password"
+                  placeholder="Paste free Groq Key: gsk_..."
+                  value={groqKeyInput}
+                  onChange={(e) => setGroqKeyInput(e.target.value)}
+                  style={{
+                    flex: 1,
+                    background: 'rgba(0,0,0,0.5)',
+                    border: '1px solid rgba(255,255,255,0.15)',
+                    borderRadius: '6px',
+                    padding: '5px 10px',
+                    color: '#fff',
+                    fontSize: '12px',
+                    fontFamily: 'monospace',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroqApiKey(groqKeyInput);
+                    setKeySavedBadge(true);
+                    setTimeout(() => {
+                      setKeySavedBadge(false);
+                      setShowGroqInput(false);
+                    }, 1200);
+                  }}
+                  className="glass-chip primary-amber"
+                  style={{ padding: '5px 12px', fontSize: '11.5px', whiteSpace: 'nowrap' }}
+                >
+                  {keySavedBadge ? '✓ Saved!' : 'Save Key'}
+                </button>
               </div>
-            </div>
+            )}
 
             <form
               id="custom-command-bar"
@@ -449,6 +522,38 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 >
                   Quick test:
                 </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Chintu ने Bosch oil के दो filter लेके गया.')
+                  }
+                  className="glass-chip"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderColor: 'rgba(56, 189, 248, 0.45)',
+                    color: '#38BDF8',
+                    fontWeight: 600,
+                  }}
+                >
+                  Chintu: 2 Bosch Filters Udhaar
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Ramesh ne do patta lekar gaya')
+                  }
+                  className="glass-chip"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderColor: 'rgba(245, 158, 11, 0.45)',
+                    color: '#FBBF24',
+                    fontWeight: 600,
+                  }}
+                >
+                  Ramesh: 2 Patta (Clarify)
+                </button>
                 <button
                   type="button"
                   onClick={() =>
