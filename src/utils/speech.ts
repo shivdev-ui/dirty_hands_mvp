@@ -25,6 +25,7 @@ export class SpeechHandler {
   private vadLastSpokeTime: number = 0;
   private vadCheckInterval: any = null;
   private hasProcessedSubmission: boolean = false;
+  private selectedDeviceId: string | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -108,6 +109,22 @@ export class SpeechHandler {
     } catch (_) {
       return new Array(numBands).fill(0);
     }
+  }
+
+  // Switch microphone input device
+  public async setAudioDevice(deviceId: string) {
+    this.selectedDeviceId = deviceId;
+    if (this.isListening) {
+      const onUpdate = this.onTranscriptUpdate;
+      const onAutoSubmit = this.onAutoSubmit;
+      const onError = this.onErrorCallback;
+      this.stopListening();
+      await this.startListening(onUpdate, onAutoSubmit, onError);
+    }
+  }
+
+  public getSelectedAudioDeviceId(): string | null {
+    return this.selectedDeviceId;
   }
 
   // Returns active hardware audio device name and track state
@@ -207,14 +224,18 @@ export class SpeechHandler {
     let whisperText = '';
     let error: string | undefined;
 
-    const apiKey = getGroqApiKey();
-    if (!apiKey) {
-      error = 'No Groq API key found. Add your key in .env or Settings.';
+    if (avgVolumePercent <= 2) {
+      error = 'Microphone recorded 0% flatline silence. The microphone is muted on your keyboard (Fn+F4/F8) or in Windows Sound Levels!';
     } else {
-      try {
-        whisperText = await transcribeAudioWithGroqWhisper(audioBlob, apiKey, this.currentLang);
-      } catch (err: any) {
-        error = err.message || 'Whisper transcription failed';
+      const apiKey = getGroqApiKey();
+      if (!apiKey) {
+        error = 'No Groq API key found. Add your key in .env or Settings.';
+      } else {
+        try {
+          whisperText = await transcribeAudioWithGroqWhisper(audioBlob, apiKey, this.currentLang);
+        } catch (err: any) {
+          error = err.message || 'Whisper transcription failed';
+        }
       }
     }
 
@@ -268,12 +289,18 @@ export class SpeechHandler {
     // 1. Hardware Microphone Stream Capture & MediaRecorder (Primary for Groq Whisper + VAD + Orb)
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
+        const audioConstraints: any = {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        };
+
+        if (this.selectedDeviceId) {
+          audioConstraints.deviceId = { exact: this.selectedDeviceId };
+        }
+
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: audioConstraints,
         });
 
         if (!this.isListening) {
