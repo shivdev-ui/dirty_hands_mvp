@@ -13,6 +13,7 @@ export class SpeechHandler {
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
   private onAutoSubmit?: (finalText: string) => void;
   private onErrorCallback?: (errorMsg: string) => void;
+  private onStatusCallback?: (statusMsg: string) => void;
 
   // Real Hardware Microphone & Whisper Audio Recording State
   private mediaStream: MediaStream | null = null;
@@ -118,8 +119,11 @@ export class SpeechHandler {
       const onUpdate = this.onTranscriptUpdate;
       const onAutoSubmit = this.onAutoSubmit;
       const onError = this.onErrorCallback;
+      const onStatus = this.onStatusCallback;
+      // Mark as submitted to avoid false transcription of the device-switch click noise
+      this.hasProcessedSubmission = true;
       this.stopListening();
-      await this.startListening(onUpdate, onAutoSubmit, onError);
+      await this.startListening(onUpdate, onAutoSubmit, onError, onStatus);
     }
   }
 
@@ -252,11 +256,13 @@ export class SpeechHandler {
   public async startListening(
     onUpdate?: (text: string, isFinal: boolean) => void,
     onAutoSubmit?: (finalText: string) => void,
-    onError?: (errorMsg: string) => void
+    onError?: (errorMsg: string) => void,
+    onStatus?: (statusMsg: string) => void
   ) {
     if (onUpdate) this.onTranscriptUpdate = onUpdate;
     if (onAutoSubmit) this.onAutoSubmit = onAutoSubmit;
     if (onError) this.onErrorCallback = onError;
+    if (onStatus) this.onStatusCallback = onStatus;
 
     this.currentTranscript = '';
     this.audioChunks = [];
@@ -353,32 +359,54 @@ export class SpeechHandler {
 
           const recordedBlob = new Blob(this.audioChunks, { type: mimeType });
           const apiKey = getGroqApiKey();
+          let recognizedText = '';
 
           // If Groq API Key is present and audio has sufficient length (> 0.2s), run Whisper Large v3 Turbo
           if (apiKey && recordedBlob.size > 500) {
             try {
-              if (this.onTranscriptUpdate) {
-                this.onTranscriptUpdate('Transcribing with Groq Whisper Large v3 Turbo…', false);
+              if (this.onStatusCallback) {
+                this.onStatusCallback('⚡ Transcribing with Groq Whisper Large v3 Turbo…');
               }
-              const whisperText = await transcribeAudioWithGroqWhisper(
+              const whisperRaw = await transcribeAudioWithGroqWhisper(
                 recordedBlob,
                 apiKey,
                 this.currentLang
               );
 
-              if (whisperText && whisperText.trim() && this.onAutoSubmit) {
-                this.currentTranscript = whisperText.trim();
-                this.onAutoSubmit(whisperText.trim());
-                return;
+              const cleanWhisper = (whisperRaw || '')
+                .replace(/^[\s.,?!;:'"“”]+|[\s.,?!;:'"“”]+$/g, '')
+                .trim();
+              if (cleanWhisper.length >= 2) {
+                recognizedText = cleanWhisper;
               }
             } catch (err: any) {
               console.warn('Groq Whisper transcription fallback to Web Speech:', err);
             }
           }
 
-          // Fallback to Web Speech API transcript if Whisper was bypassed or failed
-          if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
-            this.onAutoSubmit(this.currentTranscript.trim());
+          // Fallback to Web Speech API transcript if Whisper was bypassed or produced silence
+          if (!recognizedText && this.currentTranscript) {
+            const cleanWeb = this.currentTranscript
+              .replace(/^[\s.,?!;:'"“”]+|[\s.,?!;:'"“”]+$/g, '')
+              .trim();
+            if (cleanWeb.length >= 2) {
+              recognizedText = cleanWeb;
+            }
+          }
+
+          if (recognizedText && this.onAutoSubmit) {
+            this.currentTranscript = recognizedText;
+            this.onAutoSubmit(recognizedText);
+            return;
+          }
+
+          // If no speech was detected by either pipeline, alert user and return to active listening without hanging
+          this.isListening = false;
+          if (this.onStatusCallback) {
+            this.onStatusCallback('• 🎤 Microphone Active · Speak in Hinglish or Hindi');
+          }
+          if (this.onErrorCallback) {
+            this.onErrorCallback("Didn't catch that. Please speak louder or select a quick test below.");
           }
         };
 
@@ -606,6 +634,9 @@ export class SpeechHandler {
     // Stopping MediaRecorder triggers `recorder.onstop`, which transcribes with Groq Whisper and calls `onAutoSubmit`
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       try {
+        if (this.onStatusCallback) {
+          this.onStatusCallback('⚡ Transcribing with Groq Whisper Large v3 Turbo…');
+        }
         if (this.mediaRecorder.state === 'recording') {
           this.mediaRecorder.requestData();
         }
@@ -613,8 +644,11 @@ export class SpeechHandler {
       } catch (_) {}
     } else {
       const text = this.stopListening();
-      if (text && text.trim() && this.onAutoSubmit) {
-        this.onAutoSubmit(text.trim());
+      const clean = (text || '').replace(/^[\s.,?!;:'"“”]+|[\s.,?!;:'"“”]+$/g, '').trim();
+      if (clean.length >= 2 && this.onAutoSubmit) {
+        this.onAutoSubmit(clean);
+      } else if (this.onErrorCallback) {
+        this.onErrorCallback("Didn't catch that. Please speak louder or select a quick test below.");
       }
     }
   }

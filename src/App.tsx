@@ -429,9 +429,10 @@ const MainApp: React.FC = () => {
         closeLiveVoice();
         setCurrentScreen('counter');
         showUndoBanner();
-      }, 350);
+        showToast(`Logged to Live Ledger · ${targetParty.name}`);
+      }, 900);
     },
-    [appState, closeLiveVoice, showUndoBanner, stopListenRing]
+    [appState, closeLiveVoice, showToast, showUndoBanner, stopListenRing]
   );
 
   // Proceed with matched party, evaluate credit risk, and speak pushback if overdue
@@ -611,17 +612,24 @@ const MainApp: React.FC = () => {
       const text = raw.trim();
       if (!text) return;
 
+      const cleanWords = text.replace(/^[\s.,?!;:'"“”]+|[\s.,?!;:'"“”]+$/g, '').trim();
+      if (cleanWords.length < 2) {
+        setLiveKickerText("⚠️ Didn't catch that — speak louder or tap a quick test below");
+        setLiveCaptionHtml('“Listening… speak counter command in Hinglish, Hindi, or English”');
+        return;
+      }
+
       setIsLiveOpen(true);
       soundEngine.playTone('open');
       setLiveKickerText('Resolving with Groq / Hinglish Engine…');
-      setLiveCaptionHtml(`“${text}”`);
+      setLiveCaptionHtml(`“${cleanWords}”`);
 
       // Update live entity preview with recognized text
-      const preview = extractLiveEntities(text);
+      const preview = extractLiveEntities(cleanWords);
       setLiveEntities(preview);
 
       // Extract structured command with Groq LLaMA 3.3 70B or smart local fallback
-      const parsed = await extractStructuredCommand(text, appState.inventory, appState.parties);
+      const parsed = await extractStructuredCommand(cleanWords, appState.inventory, appState.parties);
 
       // Guardrail: Never commit ₹0 transaction!
       if (
@@ -631,7 +639,16 @@ const MainApp: React.FC = () => {
           parsed.sales.length === 0 &&
           (!parsed.payment || parsed.payment.amount === 0))
       ) {
-        await parkInReview('Zero-rupee guardrail · SKU or amount unclear', text);
+        // If the speech was fewer than 4 letters or no words recognized, do NOT park empty junk in review
+        const wordCount = cleanWords.split(/\s+/).filter(Boolean).length;
+        if (cleanWords.length < 5 || wordCount < 2) {
+          setLiveKickerText('⚠️ Unclear command — speak louder or tap a quick test below');
+          setLiveCaptionHtml(`“${cleanWords}”`);
+          showToast('SKU or amount unclear. Please retry or tap a sample test chip.');
+          return;
+        }
+
+        await parkInReview('Zero-rupee guardrail · SKU or amount unclear', cleanWords);
         return;
       }
 
@@ -810,6 +827,9 @@ const MainApp: React.FC = () => {
       (errorMsg) => {
         showToast(errorMsg);
         setLiveKickerText(errorMsg);
+      },
+      (statusMsg) => {
+        setLiveKickerText(statusMsg);
       }
     );
   }, [currentView, showToast, stopLiveVoiceSession, handleCustomCommand]);

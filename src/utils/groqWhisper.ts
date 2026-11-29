@@ -10,6 +10,11 @@ export async function transcribeAudioWithGroqWhisper(
     throw new Error('Groq API Key is missing. Please add your key in .env or Settings.');
   }
 
+  // Audio size check: minimum 600 bytes
+  if (audioBlob.size < 600) {
+    return '';
+  }
+
   const formData = new FormData();
 
   // Detect file extension from MIME type
@@ -55,7 +60,10 @@ export async function transcribeAudioWithGroqWhisper(
     }
 
     const data = await res.json();
-    return (data.text || '').trim();
+    const raw = (data.text || '').trim();
+    // Clean punctuation-only artifacts like "." or "..." from quiet noise
+    const clean = raw.replace(/^[\s.,?!;:'"“”]+|[\s.,?!;:'"“”]+$/g, '').trim();
+    return clean;
   } catch (err: any) {
     clearTimeout(timeoutId);
     throw err;
