@@ -184,8 +184,8 @@ export class SpeechHandler {
           const recordedBlob = new Blob(this.audioChunks, { type: mimeType });
           const apiKey = getGroqApiKey();
 
-          // If Groq API Key is present and audio has sufficient length (> 0.4s), run Whisper Large v3 Turbo
-          if (apiKey && recordedBlob.size > 2000) {
+          // If Groq API Key is present and audio has sufficient length (> 0.2s), run Whisper Large v3 Turbo
+          if (apiKey && recordedBlob.size > 500) {
             try {
               if (this.onTranscriptUpdate) {
                 this.onTranscriptUpdate('Transcribing with Groq Whisper Large v3 Turbo…', false);
@@ -212,7 +212,7 @@ export class SpeechHandler {
           }
         };
 
-        recorder.start(250); // Capture chunk every 250ms
+        recorder.start(200); // Capture chunk every 200ms
 
         // Start Hardware Voice Activity Detection (VAD) loop:
         // Automatically auto-submits when counter operator pauses speaking for > 1.2s!
@@ -225,7 +225,8 @@ export class SpeechHandler {
           }
           const avg = sum / this.dataArray.length;
 
-          if (avg > 3.0) {
+          // Sensitive VAD threshold for real laptop built-in microphones (avg > 0.45)
+          if (avg > 0.45) {
             this.vadActive = true;
             this.vadLastSpokeTime = Date.now();
           } else if (
@@ -435,6 +436,9 @@ export class SpeechHandler {
     // Stopping MediaRecorder triggers `recorder.onstop`, which transcribes with Groq Whisper and calls `onAutoSubmit`
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       try {
+        if (this.mediaRecorder.state === 'recording') {
+          this.mediaRecorder.requestData();
+        }
         this.mediaRecorder.stop();
       } catch (_) {}
     } else {

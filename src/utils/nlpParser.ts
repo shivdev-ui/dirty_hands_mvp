@@ -175,8 +175,8 @@ Rules:
 }`;
 
   const candidateModels = [
-    'qwen/qwen3.8-27b',
     'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b',
     'llama-3.3-70b-versatile',
     'llama-3.1-70b-versatile',
     'openai/gpt-oss-20b',
@@ -349,6 +349,11 @@ export function parseSmartLocalHinglish(
     customerQuery = 'Suresh';
   }
 
+  // Chintu phonetic tolerance (chinto, chin to)
+  if (!customerQuery && (lower.includes('chintu') || lower.includes('chinto') || lower.includes('chin to'))) {
+    customerQuery = 'Chintu';
+  }
+
   // Extract from Hinglish/Hindi construct: "[CleanName] ne" / "[CleanName] ko" / "[CleanName] ने" / "[CleanName] को" / "[CleanName] लेके गया"
   // E.g. "Chintu ने Bosch oil के दो filter लेके गया" -> "Chintu"
   if (!customerQuery) {
@@ -463,6 +468,9 @@ export function parseSmartLocalHinglish(
     lower.includes('boss') ||
     lower.includes('bosh') ||
     lower.includes('bos') ||
+    lower.includes('wash') ||
+    lower.includes('vash') ||
+    lower.includes('bush') ||
     stripped.includes('बॉश') ||
     stripped.includes('बॉस');
 

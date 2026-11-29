@@ -829,15 +829,8 @@ const MainApp: React.FC = () => {
   // Advance step when user taps hero orb or clicks Done Speaking
   const handleAdvanceLiveStep = useCallback(() => {
     if (liveStep === 'dictating') {
-      if (liveTranscript && liveTranscript.trim()) {
-        const textToSubmit = liveTranscript.trim();
-        speechHandler.stopListening();
-        stopLiveVoiceSession();
-        handleCustomCommand(textToSubmit);
-      } else {
-        setLiveKickerText('Transcribing your voice with Groq Whisper…');
-        speechHandler.finishAndSubmit();
-      }
+      setLiveKickerText('⚡ Transcribing with Groq Whisper Large v3 Turbo…');
+      speechHandler.finishAndSubmit();
       return;
     } else if (liveStep === 'disambiguate') {
       const ctx = pendingContextRef.current;
