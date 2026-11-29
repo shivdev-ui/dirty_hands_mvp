@@ -160,8 +160,13 @@ const MainApp: React.FC = () => {
       const timeSec = nowMs * 0.001;
       let micLevel = 0;
       if (isLiveOpenRef.current && liveStepRef.current === 'dictating') {
-        // Living breathing fluid orb ripples while listening
-        micLevel = 0.55 + Math.sin(timeSec * 3.8) * 0.28;
+        const hardwareLevel = speechHandler.getMicLevel();
+        if (hardwareLevel > 0.05) {
+          micLevel = hardwareLevel;
+        } else {
+          // Living breathing fluid orb ripples while listening
+          micLevel = 0.55 + Math.sin(timeSec * 3.8) * 0.28;
+        }
       }
 
       if (orbs.resting && restingCanvasRef.current) orbs.resting.render(timeSec, micLevel, isLight);
@@ -824,13 +829,14 @@ const MainApp: React.FC = () => {
   // Advance step when user taps hero orb or clicks Done Speaking
   const handleAdvanceLiveStep = useCallback(() => {
     if (liveStep === 'dictating') {
-      const captured = speechHandler.stopListening();
-      stopLiveVoiceSession();
-      const textToSubmit = (captured || liveTranscript).trim();
-      if (textToSubmit) {
+      if (liveTranscript && liveTranscript.trim()) {
+        const textToSubmit = liveTranscript.trim();
+        speechHandler.stopListening();
+        stopLiveVoiceSession();
         handleCustomCommand(textToSubmit);
       } else {
-        showToast('Speak your counter command or click any sample prompt below!');
+        setLiveKickerText('Transcribing your voice with Groq Whisper…');
+        speechHandler.finishAndSubmit();
       }
       return;
     } else if (liveStep === 'disambiguate') {

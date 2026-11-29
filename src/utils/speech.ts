@@ -1,4 +1,6 @@
-// Speech Synthesis and Speech Recognition utility with Indian English TTS & Web Speech API
+// Speech Synthesis and Speech Recognition utility with Groq Whisper Large v3 Turbo & Web Speech API hybrid
+import { getGroqApiKey } from './nlpParser';
+import { transcribeAudioWithGroqWhisper } from './groqWhisper';
 
 export class SpeechHandler {
   private synth: SpeechSynthesis | null = null;
@@ -12,6 +14,18 @@ export class SpeechHandler {
   private onAutoSubmit?: (finalText: string) => void;
   private onErrorCallback?: (errorMsg: string) => void;
 
+  // Real Hardware Microphone & Whisper Audio Recording State
+  private mediaStream: MediaStream | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private audioChunks: Blob[] = [];
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private dataArray: Uint8Array | null = null;
+  private vadActive: boolean = false;
+  private vadLastSpokeTime: number = 0;
+  private vadCheckInterval: any = null;
+  private hasProcessedSubmission: boolean = false;
+
   constructor() {
     if (typeof window !== 'undefined') {
       if ('speechSynthesis' in window) {
@@ -22,7 +36,11 @@ export class SpeechHandler {
 
   public isAvailable(): boolean {
     if (typeof window === 'undefined') return false;
-    return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+    return Boolean(
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition ||
+      navigator.mediaDevices?.getUserMedia
+    );
   }
 
   public getIsListening(): boolean {
@@ -50,8 +68,24 @@ export class SpeechHandler {
     }
   }
 
-  // Start active speech listening session (Single-session clean lifecycle)
-  public startListening(
+  // Returns live audio energy level (0.0 - 1.5) for audio-reactive fluid orb
+  public getMicLevel(): number {
+    if (!this.analyser || !this.dataArray || !this.isListening) return 0;
+    try {
+      this.analyser.getByteFrequencyData(this.dataArray as any);
+      let sum = 0;
+      for (let i = 0; i < this.dataArray.length; i++) {
+        sum += this.dataArray[i];
+      }
+      const avg = sum / this.dataArray.length;
+      return Math.min(1.5, avg / 45);
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // Start active speech listening session
+  public async startListening(
     onUpdate?: (text: string, isFinal: boolean) => void,
     onAutoSubmit?: (finalText: string) => void,
     onError?: (errorMsg: string) => void
@@ -61,14 +95,22 @@ export class SpeechHandler {
     if (onError) this.onErrorCallback = onError;
 
     this.currentTranscript = '';
+    this.audioChunks = [];
     this.isListening = true;
+    this.hasProcessedSubmission = false;
+    this.vadActive = false;
+    this.vadLastSpokeTime = 0;
 
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
     }
+    if (this.vadCheckInterval) {
+      clearInterval(this.vadCheckInterval);
+      this.vadCheckInterval = null;
+    }
 
-    // Teardown previous recognition instance cleanly before spawning new one
+    // Teardown previous Web Speech recognition cleanly
     if (this.recognition) {
       try {
         this.recognition.onstart = null;
@@ -80,100 +122,185 @@ export class SpeechHandler {
       this.recognition = null;
     }
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    // 1. Hardware Microphone Stream Capture & MediaRecorder (Primary for Groq Whisper + VAD + Orb)
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
 
-    if (!SpeechRecognition) {
-      if (onError) {
-        onError('Web Speech API is not supported in this browser. Please use Google Chrome.');
-      }
-      return;
-    }
-
-    try {
-      const rec = new SpeechRecognition();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = this.currentLang;
-      rec.maxAlternatives = 1;
-
-      rec.onstart = () => {
-        this.isListening = true;
-      };
-
-      rec.onresult = (event: any) => {
-        let interimTranscript = '';
-        let finalTranscript = '';
-
-        for (let i = 0; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            finalTranscript += event.results[i][0].transcript + ' ';
-          } else {
-            interimTranscript += event.results[i][0].transcript;
-          }
-        }
-
-        const combined = (finalTranscript + interimTranscript).trim();
-        if (combined) {
-          this.currentTranscript = combined;
-          if (this.onTranscriptUpdate) {
-            this.onTranscriptUpdate(combined, Boolean(finalTranscript));
-          }
-
-          // Auto-submit after 1.2-second pause of silence
-          if (this.silenceTimer) clearTimeout(this.silenceTimer);
-          this.silenceTimer = setTimeout(() => {
-            if (this.currentTranscript && this.onAutoSubmit) {
-              const textToSubmit = this.currentTranscript;
-              this.stopListening();
-              this.onAutoSubmit(textToSubmit);
-            }
-          }, 1200);
-        }
-      };
-
-      rec.onerror = (event: any) => {
-        console.warn('Speech recognition error event:', event.error);
-        const err = event.error;
-
-        if (err === 'not-allowed' || err === 'service-not-allowed') {
-          this.isListening = false;
-          if (this.onErrorCallback) {
-            this.onErrorCallback('Microphone blocked by browser. Please allow microphone in browser URL bar.');
-          }
-        } else if (err === 'audio-capture') {
-          this.isListening = false;
-          if (this.onErrorCallback) {
-            this.onErrorCallback('No microphone hardware detected on this device.');
-          }
-        }
-      };
-
-      rec.onend = () => {
-        // If we had text waiting when recognition closed, submit it
-        if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
-          const textToSubmit = this.currentTranscript;
-          this.stopListening();
-          this.onAutoSubmit(textToSubmit);
+        if (!this.isListening) {
+          stream.getTracks().forEach((t) => t.stop());
           return;
         }
 
-        // Auto-revive recognition if session is still supposed to be listening
-        if (this.isListening && !this.isSpeaking) {
-          setTimeout(() => {
-            if (this.isListening && !this.isSpeaking) {
-              this.startListening(this.onTranscriptUpdate, this.onAutoSubmit, this.onErrorCallback);
-            }
-          }, 150);
-        }
-      };
+        this.mediaStream = stream;
 
-      this.recognition = rec;
-      rec.start();
-    } catch (err: any) {
-      console.warn('SpeechRecognition start error:', err);
-      if (onError) {
-        onError('Could not start microphone listener. Check browser permissions.');
+        // AudioContext Analyser for live orb reactivity & Hardware VAD
+        try {
+          const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+          if (AudioContextClass) {
+            const ctx = new AudioContextClass();
+            const source = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            source.connect(analyser);
+            this.audioContext = ctx;
+            this.analyser = analyser;
+            this.dataArray = new Uint8Array(analyser.frequencyBinCount);
+          }
+        } catch (audioErr) {
+          console.warn('AudioContext init error:', audioErr);
+        }
+
+        // Setup MediaRecorder with best supported audio format
+        let mimeType = 'audio/webm';
+        if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+          mimeType = 'audio/webm;codecs=opus';
+        } else if (MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')) {
+          mimeType = 'audio/ogg;codecs=opus';
+        } else if (MediaRecorder.isTypeSupported('audio/mp4')) {
+          mimeType = 'audio/mp4';
+        }
+
+        const recorder = new MediaRecorder(stream, { mimeType });
+        this.mediaRecorder = recorder;
+        this.audioChunks = [];
+
+        recorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) {
+            this.audioChunks.push(e.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          if (this.hasProcessedSubmission) return;
+          this.hasProcessedSubmission = true;
+
+          const recordedBlob = new Blob(this.audioChunks, { type: mimeType });
+          const apiKey = getGroqApiKey();
+
+          // If Groq API Key is present and audio has sufficient length (> 0.4s), run Whisper Large v3 Turbo
+          if (apiKey && recordedBlob.size > 2000) {
+            try {
+              if (this.onTranscriptUpdate) {
+                this.onTranscriptUpdate('Transcribing with Groq Whisper Large v3 Turbo…', false);
+              }
+              const whisperText = await transcribeAudioWithGroqWhisper(
+                recordedBlob,
+                apiKey,
+                this.currentLang
+              );
+
+              if (whisperText && whisperText.trim() && this.onAutoSubmit) {
+                this.currentTranscript = whisperText.trim();
+                this.onAutoSubmit(whisperText.trim());
+                return;
+              }
+            } catch (err: any) {
+              console.warn('Groq Whisper transcription fallback to Web Speech:', err);
+            }
+          }
+
+          // Fallback to Web Speech API transcript if Whisper was bypassed or failed
+          if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+            this.onAutoSubmit(this.currentTranscript.trim());
+          }
+        };
+
+        recorder.start(250); // Capture chunk every 250ms
+
+        // Start Hardware Voice Activity Detection (VAD) loop:
+        // Automatically auto-submits when counter operator pauses speaking for > 1.2s!
+        this.vadCheckInterval = setInterval(() => {
+          if (!this.isListening || !this.analyser || !this.dataArray) return;
+          this.analyser.getByteFrequencyData(this.dataArray as any);
+          let sum = 0;
+          for (let i = 0; i < this.dataArray.length; i++) {
+            sum += this.dataArray[i];
+          }
+          const avg = sum / this.dataArray.length;
+
+          if (avg > 3.0) {
+            this.vadActive = true;
+            this.vadLastSpokeTime = Date.now();
+          } else if (
+            this.vadActive &&
+            this.vadLastSpokeTime > 0 &&
+            Date.now() - this.vadLastSpokeTime > 1200
+          ) {
+            // User finished speaking and paused for > 1.2s -> Auto-submit!
+            this.vadActive = false;
+            this.finishAndSubmit();
+          }
+        }, 100);
+      } catch (micErr: any) {
+        console.warn('Microphone getUserMedia failed:', micErr);
+        if (micErr.name === 'NotAllowedError' || micErr.name === 'PermissionDeniedError') {
+          if (onError) {
+            onError('Microphone permission blocked. Click the lock/settings icon in URL bar to Allow microphone.');
+          }
+          return;
+        }
+      }
+    }
+
+    // 2. Parallel Web Speech Recognition (for live visual text stream if supported by browser)
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (SpeechRecognition) {
+      try {
+        const rec = new SpeechRecognition();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = this.currentLang;
+        rec.maxAlternatives = 1;
+
+        rec.onresult = (event: any) => {
+          let interimTranscript = '';
+          let finalTranscript = '';
+
+          for (let i = 0; i < event.results.length; ++i) {
+            if (event.results[i].isFinal) {
+              finalTranscript += event.results[i][0].transcript + ' ';
+            } else {
+              interimTranscript += event.results[i][0].transcript;
+            }
+          }
+
+          const combined = (finalTranscript + interimTranscript).trim();
+          if (combined) {
+            this.currentTranscript = combined;
+            if (this.onTranscriptUpdate) {
+              this.onTranscriptUpdate(combined, Boolean(finalTranscript));
+            }
+
+            // Fallback silence timer for Web Speech API
+            if (this.silenceTimer) clearTimeout(this.silenceTimer);
+            this.silenceTimer = setTimeout(() => {
+              if (this.currentTranscript && this.onAutoSubmit) {
+                this.finishAndSubmit();
+              }
+            }, 1200);
+          }
+        };
+
+        rec.onerror = (event: any) => {
+          // 'network' or 'no-speech' is non-fatal since Groq Whisper records the audio directly
+          if (event.error !== 'no-speech' && event.error !== 'network') {
+            console.warn('Speech recognition warning:', event.error);
+          }
+        };
+
+        this.recognition = rec;
+        rec.start();
+      } catch (e) {
+        console.warn('Web Speech start error:', e);
       }
     }
   }
@@ -240,14 +367,41 @@ export class SpeechHandler {
     } catch (_) {}
   }
 
-  // Stop listening cleanly and return captured text
+  // Stop listening cleanly and release all hardware streams
   public stopListening(): string {
     this.isListening = false;
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
     }
+    if (this.vadCheckInterval) {
+      clearInterval(this.vadCheckInterval);
+      this.vadCheckInterval = null;
+    }
 
+    // Stop MediaRecorder
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch (_) {}
+    }
+
+    // Release microphone hardware stream tracks immediately
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((track) => track.stop());
+      this.mediaStream = null;
+    }
+
+    if (this.audioContext && this.audioContext.state !== 'closed') {
+      try {
+        this.audioContext.close();
+      } catch (_) {}
+      this.audioContext = null;
+    }
+    this.analyser = null;
+    this.dataArray = null;
+
+    // Stop Web Speech recognition
     if (this.recognition) {
       try {
         this.recognition.onstart = null;
@@ -264,11 +418,30 @@ export class SpeechHandler {
     return captured;
   }
 
-  // Finish session immediately and submit captured transcript
+  // Finish session immediately and trigger Whisper transcription / submit
   public finishAndSubmit(): void {
-    const text = this.stopListening();
-    if (text && text.trim() && this.onAutoSubmit) {
-      this.onAutoSubmit(text.trim());
+    if (!this.isListening) return;
+    this.isListening = false;
+
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+    if (this.vadCheckInterval) {
+      clearInterval(this.vadCheckInterval);
+      this.vadCheckInterval = null;
+    }
+
+    // Stopping MediaRecorder triggers `recorder.onstop`, which transcribes with Groq Whisper and calls `onAutoSubmit`
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.stop();
+      } catch (_) {}
+    } else {
+      const text = this.stopListening();
+      if (text && text.trim() && this.onAutoSubmit) {
+        this.onAutoSubmit(text.trim());
+      }
     }
   }
 
