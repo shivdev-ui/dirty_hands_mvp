@@ -1,6 +1,4 @@
-import { getGroqApiKey } from './nlpParser';
-
-// Speech Synthesis and Speech Recognition utility with Whisper & Web Speech API auto-detection
+// Speech Synthesis and Speech Recognition utility with Indian English TTS & Web Speech API
 
 export class SpeechHandler {
   private synth: SpeechSynthesis | null = null;
@@ -9,9 +7,7 @@ export class SpeechHandler {
   private isSpeaking: boolean = false;
   private silenceTimer: any = null;
   private currentTranscript: string = '';
-  private currentLang: 'en-IN' | 'hi-IN' = 'hi-IN';
-  private mediaRecorder: MediaRecorder | null = null;
-  private audioChunks: Blob[] = [];
+  private currentLang: 'en-IN' | 'hi-IN' = 'en-IN';
   private onTranscriptUpdate?: (text: string, isFinal: boolean) => void;
   private onAutoSubmit?: (finalText: string) => void;
   private onErrorCallback?: (errorMsg: string) => void;
@@ -24,105 +20,6 @@ export class SpeechHandler {
     }
   }
 
-  // Attach live MediaStream for background MediaRecorder (Whisper Large v3)
-  public attachMediaStream(stream: MediaStream): void {
-    try {
-      if (typeof window !== 'undefined' && 'MediaRecorder' in window) {
-        if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-          try { this.mediaRecorder.stop(); } catch (_) {}
-        }
-        this.mediaRecorder = new MediaRecorder(stream);
-        this.audioChunks = [];
-        this.mediaRecorder.ondataavailable = (e) => {
-          if (e.data && e.data.size > 0) {
-            this.audioChunks.push(e.data);
-          }
-        };
-        this.mediaRecorder.start(250);
-      }
-    } catch (e) {
-      console.warn('MediaRecorder audio capture notice:', e);
-    }
-  }
-
-  // Proactively finish listening session and submit audio/transcript (used by VAD or timer)
-  public async finishAndSubmit(): Promise<void> {
-    if (!this.isListening && !this.currentTranscript && this.audioChunks.length === 0) return;
-
-    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
-      try {
-        this.mediaRecorder.requestData();
-      } catch (_) {}
-    }
-
-    let textToSubmit = this.currentTranscript;
-
-    // Check if Groq Whisper is available for audio transcription
-    const apiKey = getGroqApiKey();
-    if (apiKey && this.audioChunks.length > 0) {
-      try {
-        const blob = new Blob(this.audioChunks, { type: 'audio/webm' });
-        if (blob.size > 200) {
-          const whisperText = await this.transcribeWithWhisper(blob);
-          if (whisperText && whisperText.trim()) {
-            textToSubmit = whisperText.trim();
-          }
-        }
-      } catch (e) {
-        console.warn('Whisper finish error:', e);
-      }
-    }
-
-    const captured = this.stopListening();
-    if (!textToSubmit) {
-      textToSubmit = captured;
-    }
-
-    if (textToSubmit && textToSubmit.trim() && this.onAutoSubmit) {
-      this.onAutoSubmit(textToSubmit.trim());
-    } else if (this.onErrorCallback && !textToSubmit) {
-      this.onErrorCallback('Speech recognized empty. Please connect free Groq Key for Whisper, or click sample prompt!');
-    }
-  }
-
-  // Transcribe audio using Groq Whisper (multilingual auto-detection)
-  public async transcribeWithWhisper(audioBlob: Blob): Promise<string | null> {
-    const apiKey = getGroqApiKey();
-    if (!apiKey) return null;
-
-    try {
-      const formData = new FormData();
-      formData.append('file', audioBlob, 'counter_audio.webm');
-      formData.append('model', 'whisper-large-v3-turbo');
-      formData.append(
-        'prompt',
-        'Auto parts counter, Hinglish, Hindi, Ramesh Motors, Suresh Auto, JAI patta 14 16 inch, Bosch oil filter, Dayco belt, udhaar, cash'
-      );
-      formData.append('temperature', '0');
-
-      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: formData,
-      });
-
-      if (!res.ok) {
-        return null;
-      }
-
-      const data = await res.json();
-      if (data && data.text && data.text.trim()) {
-        return data.text.trim();
-      }
-    } catch (err) {
-      console.warn('Groq Whisper fallback to local transcript:', err);
-    }
-    return null;
-  }
-
-  // Check if browser supports Web Speech API
   public isAvailable(): boolean {
     if (typeof window === 'undefined') return false;
     return Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
@@ -146,129 +43,135 @@ export class SpeechHandler {
 
   public setLanguage(lang: 'en-IN' | 'hi-IN'): void {
     this.currentLang = lang;
-    if (this.isListening && this.recognition) {
+    if (this.recognition) {
       try {
         this.recognition.lang = lang;
       } catch (_) {}
     }
   }
 
-  // Create a clean, fresh SpeechRecognition instance for every session to avoid Chromium state lockups
-  private createRecognitionInstance(): any {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) return null;
-
-    const rec = new SpeechRecognition();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = this.currentLang; // en-IN default auto-adapts to Hinglish
-    rec.maxAlternatives = 1;
-
-    rec.onstart = () => {
-      this.isListening = true;
-    };
-
-    rec.onresult = (event: any) => {
-      let fullTranscript = '';
-      let hasFinal = false;
-
-      // Rebuild full accumulated transcript from index 0
-      for (let i = 0; i < event.results.length; ++i) {
-        const item = event.results[i];
-        if (item && item[0]) {
-          fullTranscript += item[0].transcript + ' ';
-          if (item.isFinal) {
-            hasFinal = true;
-          }
-        }
-      }
-
-      const combined = fullTranscript.trim();
-      if (combined) {
-        this.currentTranscript = combined;
-        if (this.onTranscriptUpdate) {
-          this.onTranscriptUpdate(combined, hasFinal);
-        }
-
-        // Auto-submit after 1.2-second pause of silence
-        if (this.silenceTimer) clearTimeout(this.silenceTimer);
-        this.silenceTimer = setTimeout(() => {
-          this.finishAndSubmit();
-        }, 1200);
-      }
-    };
-
-    rec.onerror = (event: any) => {
-      console.warn('Speech recognition error event:', event.error);
-      const err = event.error;
-
-      if (err === 'not-allowed' || err === 'service-not-allowed') {
-        this.isListening = false;
-        if (this.onErrorCallback) {
-          this.onErrorCallback('Microphone blocked by browser. Please allow microphone in browser URL bar.');
-        }
-      } else if (err === 'network') {
-        // Do not die on network error: Keep mediaRecorder active so Whisper or typing can work!
-        console.warn('Google Speech network unavailable. MediaRecorder buffer remains active.');
-      } else if (err === 'audio-capture') {
-        this.isListening = false;
-        if (this.onErrorCallback) {
-          this.onErrorCallback('No microphone hardware detected on this device.');
-        }
-      }
-      // 'no-speech' is a normal silence event in Chromium; we do not terminate on it
-    };
-
-    rec.onend = () => {
-      // If we had a transcript waiting when recognition closed, submit it
-      if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
-        this.finishAndSubmit();
-        return;
-      }
-
-      // If the session was still active and not manually stopped, automatically revive it after a safety tick
-      if (this.isListening && !this.isSpeaking) {
-        setTimeout(() => {
-          if (this.isListening && !this.isSpeaking) {
-            try {
-              this.recognition = this.createRecognitionInstance();
-              this.recognition?.start();
-            } catch (e) {
-              console.warn('Could not restart recognition instance:', e);
-            }
-          }
-        }, 120);
-      }
-    };
-
-    return rec;
-  }
-
-  // Start active speech listening session
+  // Start active speech listening session (Single-session clean lifecycle)
   public startListening(
     onUpdate?: (text: string, isFinal: boolean) => void,
     onAutoSubmit?: (finalText: string) => void,
     onError?: (errorMsg: string) => void
   ) {
-    this.stopListening();
+    if (onUpdate) this.onTranscriptUpdate = onUpdate;
+    if (onAutoSubmit) this.onAutoSubmit = onAutoSubmit;
+    if (onError) this.onErrorCallback = onError;
 
-    this.onTranscriptUpdate = onUpdate;
-    this.onAutoSubmit = onAutoSubmit;
-    this.onErrorCallback = onError;
     this.currentTranscript = '';
-    this.audioChunks = [];
     this.isListening = true;
 
-    try {
-      this.recognition = this.createRecognitionInstance();
-      if (this.recognition) {
-        this.recognition.start();
-      } else if (onError) {
-        onError('Web Speech API is not supported in this browser. Please use keyboard or Wispr Flow.');
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+
+    // Teardown previous recognition instance cleanly before spawning new one
+    if (this.recognition) {
+      try {
+        this.recognition.onstart = null;
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
+        this.recognition.onend = null;
+        this.recognition.abort();
+      } catch (_) {}
+      this.recognition = null;
+    }
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      if (onError) {
+        onError('Web Speech API is not supported in this browser. Please use Google Chrome.');
       }
+      return;
+    }
+
+    try {
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = this.currentLang;
+      rec.maxAlternatives = 1;
+
+      rec.onstart = () => {
+        this.isListening = true;
+      };
+
+      rec.onresult = (event: any) => {
+        let interimTranscript = '';
+        let finalTranscript = '';
+
+        for (let i = 0; i < event.results.length; ++i) {
+          if (event.results[i].isFinal) {
+            finalTranscript += event.results[i][0].transcript + ' ';
+          } else {
+            interimTranscript += event.results[i][0].transcript;
+          }
+        }
+
+        const combined = (finalTranscript + interimTranscript).trim();
+        if (combined) {
+          this.currentTranscript = combined;
+          if (this.onTranscriptUpdate) {
+            this.onTranscriptUpdate(combined, Boolean(finalTranscript));
+          }
+
+          // Auto-submit after 1.2-second pause of silence
+          if (this.silenceTimer) clearTimeout(this.silenceTimer);
+          this.silenceTimer = setTimeout(() => {
+            if (this.currentTranscript && this.onAutoSubmit) {
+              const textToSubmit = this.currentTranscript;
+              this.stopListening();
+              this.onAutoSubmit(textToSubmit);
+            }
+          }, 1200);
+        }
+      };
+
+      rec.onerror = (event: any) => {
+        console.warn('Speech recognition error event:', event.error);
+        const err = event.error;
+
+        if (err === 'not-allowed' || err === 'service-not-allowed') {
+          this.isListening = false;
+          if (this.onErrorCallback) {
+            this.onErrorCallback('Microphone blocked by browser. Please allow microphone in browser URL bar.');
+          }
+        } else if (err === 'audio-capture') {
+          this.isListening = false;
+          if (this.onErrorCallback) {
+            this.onErrorCallback('No microphone hardware detected on this device.');
+          }
+        }
+      };
+
+      rec.onend = () => {
+        // If we had text waiting when recognition closed, submit it
+        if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+          const textToSubmit = this.currentTranscript;
+          this.stopListening();
+          this.onAutoSubmit(textToSubmit);
+          return;
+        }
+
+        // Auto-revive recognition if session is still supposed to be listening
+        if (this.isListening && !this.isSpeaking) {
+          setTimeout(() => {
+            if (this.isListening && !this.isSpeaking) {
+              this.startListening(this.onTranscriptUpdate, this.onAutoSubmit, this.onErrorCallback);
+            }
+          }, 150);
+        }
+      };
+
+      this.recognition = rec;
+      rec.start();
     } catch (err: any) {
-      console.warn('Failed to start speech recognition:', err);
+      console.warn('SpeechRecognition start error:', err);
       if (onError) {
         onError('Could not start microphone listener. Check browser permissions.');
       }
@@ -277,9 +180,28 @@ export class SpeechHandler {
 
   // Start dedicated listener for spoken Undo / Cancel during the 10s rollback banner
   public startUndoListener(onUndoDetected: () => void) {
-    this.stopListening();
     this.isListening = true;
     this.currentTranscript = '';
+
+    if (this.silenceTimer) {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = null;
+    }
+
+    if (this.recognition) {
+      try {
+        this.recognition.onstart = null;
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
+        this.recognition.onend = null;
+        this.recognition.abort();
+      } catch (_) {}
+      this.recognition = null;
+    }
+
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
 
     const handleCheck = (text: string) => {
       const low = text.toLowerCase().trim();
@@ -298,22 +220,24 @@ export class SpeechHandler {
     };
 
     try {
-      this.recognition = this.createRecognitionInstance();
-      if (this.recognition) {
-        this.recognition.onresult = (event: any) => {
-          let text = '';
-          for (let i = 0; i < event.results.length; ++i) {
-            if (event.results[i] && event.results[i][0]) {
-              text += event.results[i][0].transcript + ' ';
-            }
+      const rec = new SpeechRecognition();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = this.currentLang;
+
+      rec.onresult = (event: any) => {
+        let text = '';
+        for (let i = 0; i < event.results.length; ++i) {
+          if (event.results[i] && event.results[i][0]) {
+            text += event.results[i][0].transcript + ' ';
           }
-          handleCheck(text);
-        };
-        this.recognition.start();
-      }
-    } catch (e) {
-      console.warn('Undo listener failed to start:', e);
-    }
+        }
+        handleCheck(text);
+      };
+
+      this.recognition = rec;
+      rec.start();
+    } catch (_) {}
   }
 
   // Stop listening cleanly and return captured text
@@ -324,14 +248,11 @@ export class SpeechHandler {
       this.silenceTimer = null;
     }
 
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      try {
-        this.mediaRecorder.stop();
-      } catch (_) {}
-    }
-
     if (this.recognition) {
       try {
+        this.recognition.onstart = null;
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
         this.recognition.onend = null;
         this.recognition.stop();
       } catch (_) {}
@@ -343,6 +264,14 @@ export class SpeechHandler {
     return captured;
   }
 
+  // Finish session immediately and submit captured transcript
+  public finishAndSubmit(): void {
+    const text = this.stopListening();
+    if (text && text.trim() && this.onAutoSubmit) {
+      this.onAutoSubmit(text.trim());
+    }
+  }
+
   // Spoken reply with Indian English preferred voices & safety buffer
   public speak(text: string, onEnd?: () => void) {
     if (!this.synth) {
@@ -350,7 +279,6 @@ export class SpeechHandler {
       return;
     }
 
-    // Cancel any ongoing speech
     this.synth.cancel();
     this.isSpeaking = true;
 
@@ -383,8 +311,6 @@ export class SpeechHandler {
 
     utterance.onend = triggerEnd;
     utterance.onerror = triggerEnd;
-
-    // Safety fallback timeout if speech synthesis hangs
     setTimeout(triggerEnd, 3500);
 
     this.synth.speak(utterance);

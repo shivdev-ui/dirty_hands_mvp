@@ -49,7 +49,7 @@ const MainApp: React.FC = () => {
   const [lastUndoSnapshot, setLastUndoSnapshot] = useState<AppState | null>(null);
   const lastUndoSnapshotRef = useRef<AppState | null>(null);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
-  const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('hi-IN');
+  const [speechLang, setSpeechLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
 
   // View & Screen Navigation State
   const [currentView, setCurrentView] = useState<StudioView>('desktop');
@@ -116,16 +116,10 @@ const MainApp: React.FC = () => {
   const listenRingTimerRef = useRef<any>(null);
   const undoTimerRef = useRef<any>(null);
   const toastTimerRef = useRef<any>(null);
-  const micStreamRef = useRef<MediaStream | null>(null);
-  const micAudioContextRef = useRef<AudioContext | null>(null);
-  const micAnalyserRef = useRef<AnalyserNode | null>(null);
-  const micDataArrayRef = useRef<Uint8Array | null>(null);
   const isLiveOpenRef = useRef<boolean>(isLiveOpen);
   isLiveOpenRef.current = isLiveOpen;
   const liveStepRef = useRef<LiveStep>(liveStep);
   liveStepRef.current = liveStep;
-  const vadSpokenRef = useRef<boolean>(false);
-  const vadLastActiveRef = useRef<number>(0);
 
   // Toast helper
   const showToast = useCallback((msg: string) => {
@@ -165,29 +159,9 @@ const MainApp: React.FC = () => {
     const tick = (nowMs: number) => {
       const timeSec = nowMs * 0.001;
       let micLevel = 0;
-      if (realMicActive && micAnalyserRef.current && micDataArrayRef.current) {
-        micAnalyserRef.current.getByteFrequencyData(micDataArrayRef.current as any);
-        let sum = 0;
-        for (let i = 0; i < micDataArrayRef.current.length; i++) {
-          sum += micDataArrayRef.current[i];
-        }
-        const avg = sum / micDataArrayRef.current.length;
-        micLevel = Math.min(1.5, avg / 45);
-
-        // Hardware Voice Activity Detection (VAD)
-        if (isLiveOpenRef.current && liveStepRef.current === 'dictating') {
-          if (avg > 3.0) {
-            vadSpokenRef.current = true;
-            vadLastActiveRef.current = Date.now();
-          } else if (
-            vadSpokenRef.current &&
-            Date.now() - vadLastActiveRef.current > 1200
-          ) {
-            // User finished speaking and paused for > 1.2s -> Auto-submit!
-            vadSpokenRef.current = false;
-            speechHandler.finishAndSubmit();
-          }
-        }
+      if (isLiveOpenRef.current && liveStepRef.current === 'dictating') {
+        // Living breathing fluid orb ripples while listening
+        micLevel = 0.55 + Math.sin(timeSec * 3.8) * 0.28;
       }
 
       if (orbs.resting && restingCanvasRef.current) orbs.resting.render(timeSec, micLevel, isLight);
@@ -246,18 +220,6 @@ const MainApp: React.FC = () => {
   // Stop real mic & speech recognition cleanly
   const stopLiveVoiceSession = useCallback(() => {
     speechHandler.stopListening();
-    if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach((t) => t.stop());
-      micStreamRef.current = null;
-    }
-    if (micAudioContextRef.current && micAudioContextRef.current.state !== 'closed') {
-      try {
-        micAudioContextRef.current.close();
-      } catch (_) {}
-      micAudioContextRef.current = null;
-    }
-    micAnalyserRef.current = null;
-    micDataArrayRef.current = null;
     setRealMicActive(false);
   }, []);
 
@@ -269,8 +231,6 @@ const MainApp: React.FC = () => {
     stopLiveVoiceSession();
     setLiveEntities(null);
     setCustomChips(null);
-    vadSpokenRef.current = false;
-    vadLastActiveRef.current = 0;
 
     // Clear demo timers
     demoTimersRef.current.forEach((t) => clearTimeout(t));
@@ -809,21 +769,20 @@ const MainApp: React.FC = () => {
     setLiveTranscript('');
     setLiveEntities(null);
     setCustomChips(null);
-    vadSpokenRef.current = false;
-    vadLastActiveRef.current = 0;
-    orbsRef.current.hero?.setMode('cool', 0.82);
+    setRealMicActive(true);
+    orbsRef.current.hero?.setMode('cool', 0.85);
     soundEngine.playTone('open');
 
-    setLiveKickerText('Live Microphone Active · Auto-Detecting Language');
+    setLiveKickerText('Live Microphone Active · Listening');
     setLiveCaptionHtml('“Listening… speak counter command in Hinglish, Hindi, or English”');
     setLiveMathStripHtml(null);
     setLiveTimerHint('Mic open · Fluid orb reacts to your voice · 1.2s pause auto-submits');
 
-    // 1. Start Web Speech Recognition immediately (zero lag, no awaiting)
+    // Start Web Speech Recognition directly with full mic access (clean, proven 05520ac logic)
     speechHandler.startListening(
       (interimText) => {
         setLiveTranscript(interimText);
-        setLiveKickerText('Wispr Flow Streaming…');
+        setLiveKickerText('Listening… voice detected');
         const highlighted = interimText
           .replace(
             /\b(\d+|ek|do|teen|chaar|paanch)\s*[-—,]?\s*(nahi|wait|matlab)\s*(\d+|ek|do|teen|chaar|paanch)\b/gi,
@@ -848,41 +807,6 @@ const MainApp: React.FC = () => {
         setLiveKickerText(errorMsg);
       }
     );
-
-    // 2. Initialize Web Audio visualizer stream in background & attach to speechHandler for Whisper turbo
-    if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach((t) => t.stop());
-      micStreamRef.current = null;
-    }
-    if (micAudioContextRef.current && micAudioContextRef.current.state !== 'closed') {
-      try {
-        micAudioContextRef.current.close();
-      } catch (_) {}
-      micAudioContextRef.current = null;
-    }
-
-    if (navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then((stream) => {
-          micStreamRef.current = stream;
-          speechHandler.attachMediaStream(stream);
-          const AC = window.AudioContext || (window as any).webkitAudioContext;
-          const ctx = new AC();
-          micAudioContextRef.current = ctx;
-          const src = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          src.connect(analyser);
-
-          micAnalyserRef.current = analyser;
-          micDataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
-          setRealMicActive(true);
-        })
-        .catch((err) => {
-          console.warn('Microphone visualizer stream notice:', err);
-        });
-    }
   }, [currentView, showToast, stopLiveVoiceSession, handleCustomCommand]);
 
   // Toggle real mic on/off inside overlay
@@ -898,10 +822,16 @@ const MainApp: React.FC = () => {
   }, [realMicActive, stopLiveVoiceSession, startLiveVoiceSession, showToast]);
 
   // Advance step when user taps hero orb or clicks Done Speaking
-  const handleAdvanceLiveStep = useCallback(async () => {
+  const handleAdvanceLiveStep = useCallback(() => {
     if (liveStep === 'dictating') {
-      setLiveKickerText('Processing audio with Whisper Turbo…');
-      await speechHandler.finishAndSubmit();
+      const captured = speechHandler.stopListening();
+      stopLiveVoiceSession();
+      const textToSubmit = (captured || liveTranscript).trim();
+      if (textToSubmit) {
+        handleCustomCommand(textToSubmit);
+      } else {
+        showToast('Speak your counter command or click any sample prompt below!');
+      }
       return;
     } else if (liveStep === 'disambiguate') {
       const ctx = pendingContextRef.current;
@@ -932,7 +862,7 @@ const MainApp: React.FC = () => {
         commitSureshDemo('suresh-auto');
       }
     }
-  }, [liveStep, stopLiveVoiceSession, handleCustomCommand, appState.parties, proceedWithMatchedParty, commitTransactionAtomic]);
+  }, [liveStep, liveTranscript, stopLiveVoiceSession, handleCustomCommand, appState.parties, proceedWithMatchedParty, commitTransactionAtomic]);
 
   // Run Choreographed Demo Step (used ONLY for automated presentation demo)
   const goToDemoStep = useCallback(

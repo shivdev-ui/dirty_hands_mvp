@@ -49,7 +49,7 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
   heroCanvasRef,
   liveTranscript,
   liveEntities,
-  speechLang = 'hi-IN',
+  speechLang = 'en-IN',
   onToggleSpeechLang,
   onOpenSettings,
   onClose,
