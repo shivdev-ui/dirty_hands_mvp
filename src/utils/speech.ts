@@ -33,7 +33,65 @@ export class SpeechHandler {
       if ('speechSynthesis' in window) {
         this.synth = window.speechSynthesis;
       }
+      const saved = localStorage.getItem('PREFERRED_MIC_DEVICE_ID');
+      if (saved) {
+        this.selectedDeviceId = saved;
+      }
     }
+  }
+
+  // Automatically finds and binds directly to the physical hardware microphone (e.g. Realtek Audio),
+  // bypassing muted virtual Windows "Default" or "Stereo Mix" channels.
+  public async autoDetectPhysicalMicrophone(): Promise<string | null> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+      return null;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const audioInputs = devices.filter((d) => d.kind === 'audioinput');
+
+      // Look for physical microphone hardware (Realtek, Internal Microphone, Audio Array)
+      // and explicitly exclude virtual/muted endpoints ('Stereo Mix', 'Default', 'Communications')
+      const physicalMic = audioInputs.find((d) => {
+        const lbl = (d.label || '').toLowerCase();
+        const isNotVirtual =
+          !lbl.startsWith('default') &&
+          !lbl.startsWith('communications') &&
+          !lbl.includes('stereo mix');
+        const isHardware =
+          lbl.includes('realtek') ||
+          lbl.includes('microphone') ||
+          lbl.includes('internal') ||
+          lbl.includes('array');
+        return isNotVirtual && isHardware && d.deviceId && d.deviceId !== 'default';
+      });
+
+      if (physicalMic && physicalMic.deviceId) {
+        this.selectedDeviceId = physicalMic.deviceId;
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('PREFERRED_MIC_DEVICE_ID', physicalMic.deviceId);
+        }
+        return physicalMic.deviceId;
+      }
+
+      // If no explicit physical match, take first non-stereo-mix input
+      const fallbackMic = audioInputs.find((d) => {
+        const lbl = (d.label || '').toLowerCase();
+        return (
+          !lbl.includes('stereo mix') &&
+          d.deviceId &&
+          d.deviceId !== 'default' &&
+          d.deviceId !== 'communications'
+        );
+      });
+
+      if (fallbackMic && fallbackMic.deviceId) {
+        this.selectedDeviceId = fallbackMic.deviceId;
+        return fallbackMic.deviceId;
+      }
+    } catch (_) {}
+
+    return this.selectedDeviceId;
   }
 
   public isAvailable(): boolean {
@@ -295,14 +353,25 @@ export class SpeechHandler {
     // 1. Hardware Microphone Stream Capture & MediaRecorder (Primary for Groq Whisper + VAD + Orb)
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       try {
+        // 1. If we have a saved physical deviceId in localStorage, use it immediately!
+        if (!this.selectedDeviceId || this.selectedDeviceId === 'default') {
+          const savedId =
+            typeof window !== 'undefined'
+              ? localStorage.getItem('PREFERRED_MIC_DEVICE_ID')
+              : null;
+          if (savedId) {
+            this.selectedDeviceId = savedId;
+          }
+        }
+
         const audioConstraints: any = {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         };
 
-        if (this.selectedDeviceId) {
-          audioConstraints.deviceId = { exact: this.selectedDeviceId };
+        if (this.selectedDeviceId && this.selectedDeviceId !== 'default') {
+          audioConstraints.deviceId = { ideal: this.selectedDeviceId };
         }
 
         let stream: MediaStream;
@@ -316,6 +385,60 @@ export class SpeechHandler {
             audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
           });
         }
+
+        // 2. NOW that permission is granted and device labels are unredacted:
+        // Automatically detect physical hardware mic (Realtek Audio) and switch if on a muted/virtual device
+        try {
+          if (navigator.mediaDevices?.enumerateDevices) {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            const inputs = devices.filter((d) => d.kind === 'audioinput');
+            const realtekHardware = inputs.find((d) => {
+              const lbl = (d.label || '').toLowerCase();
+              return (
+                !lbl.startsWith('default') &&
+                !lbl.startsWith('communications') &&
+                !lbl.includes('stereo mix') &&
+                (lbl.includes('realtek') ||
+                  lbl.includes('microphone') ||
+                  lbl.includes('internal') ||
+                  lbl.includes('array') ||
+                  lbl.includes('fake')) &&
+                d.deviceId &&
+                d.deviceId !== 'default'
+              );
+            });
+
+            const currentTrack = stream.getAudioTracks()[0];
+            const currentLabel = (currentTrack?.label || '').toLowerCase();
+
+            if (
+              realtekHardware &&
+              realtekHardware.deviceId &&
+              (currentLabel.includes('stereo mix') ||
+                currentLabel.startsWith('default') ||
+                this.selectedDeviceId !== realtekHardware.deviceId)
+            ) {
+              console.log('Seamlessly auto-binding to physical mic hardware:', realtekHardware.label);
+              this.selectedDeviceId = realtekHardware.deviceId;
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('PREFERRED_MIC_DEVICE_ID', realtekHardware.deviceId);
+              }
+
+              try {
+                const hardwareStream = await navigator.mediaDevices.getUserMedia({
+                  audio: {
+                    deviceId: { exact: realtekHardware.deviceId },
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true,
+                  },
+                });
+                stream.getTracks().forEach((t) => t.stop());
+                stream = hardwareStream;
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
 
         if (!this.isListening) {
           stream.getTracks().forEach((t) => t.stop());
