@@ -533,6 +533,22 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() =>
+                    handleQuickChipClick('Ramu ka 2 Bosch oil filter udhaar')
+                  }
+                  className="glass-chip"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderColor: 'rgba(52, 211, 153, 0.45)',
+                    color: '#34D399',
+                    fontWeight: 600,
+                  }}
+                >
+                  Ramu: 2 Bosch Filters Udhaar
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
                     handleQuickChipClick('Chintu ne do Bosch oil filter le gaya udhaar')
                   }
                   className="glass-chip"

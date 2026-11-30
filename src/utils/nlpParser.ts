@@ -354,6 +354,11 @@ export function parseSmartLocalHinglish(
     customerQuery = 'Chintu';
   }
 
+  // Ramu phonetic tolerance (ramu, ramoo, ramú, ramu ka)
+  if (!customerQuery && (lower.includes('ramu') || lower.includes('ramoo') || lower.includes('ramú') || clean.includes('रामू'))) {
+    customerQuery = 'Ramu';
+  }
+
   // Extract from Hinglish/Hindi construct: "[CleanName] ne" / "[CleanName] ko" / "[CleanName] ने" / "[CleanName] को" / "[CleanName] लेके गया"
   // E.g. "Chintu ने Bosch oil के दो filter लेके गया" -> "Chintu"
   if (!customerQuery) {
@@ -771,6 +776,7 @@ export function extractLiveEntities(text: string): LiveEntitiesPreview {
   else if (lower.includes('suresh') || clean.includes('सुरेश')) preview.party = 'Suresh';
   else if (lower.includes('ramesh motors')) preview.party = 'Ramesh Motors';
   else if (lower.includes('ramesh') || clean.includes('रमेश')) preview.party = 'Ramesh Motors';
+  else if (lower.includes('ramu') || lower.includes('ramoo') || clean.includes('रामू')) preview.party = 'Ramu';
   else if (lower.includes('chintu') || clean.includes('चिंटू')) preview.party = 'Chintu';
   else if (lower.includes('manoj') || clean.includes('मनोज')) preview.party = 'Manoj';
   else if (lower.includes('shri hari')) preview.party = 'Shri Hari';

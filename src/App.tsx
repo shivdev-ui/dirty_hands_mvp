@@ -639,6 +639,18 @@ const MainApp: React.FC = () => {
           parsed.sales.length === 0 &&
           (!parsed.payment || parsed.payment.amount === 0))
       ) {
+        // If the speech recognized a customer/party (e.g. "Ramu ka" or "Chintu") but no items yet:
+        const rawQuery = (parsed.customerQuery || '').trim();
+        if (rawQuery && rawQuery.toLowerCase() !== 'counter customer') {
+          setLiveKickerText(`Customer: ${rawQuery} · Speak item or amount`);
+          setLiveCaptionHtml(`“${rawQuery} — what did they take? (e.g. 2 Bosch filter or ₹500 cash)”`);
+          setLiveTimerHint('Mic open · Speak items now or tap a sample test chip');
+          soundEngine.speakPrompt(`What did ${rawQuery} take?`, () => {
+            startLiveVoiceSession();
+          });
+          return;
+        }
+
         // If the speech was fewer than 4 letters or no words recognized, do NOT park empty junk in review
         const wordCount = cleanWords.split(/\s+/).filter(Boolean).length;
         if (cleanWords.length < 5 || wordCount < 2) {

@@ -28,15 +28,18 @@ export async function transcribeAudioWithGroqWhisper(
   formData.append('response_format', 'json');
   formData.append('temperature', '0.0');
 
+  // Explicitly set language to prevent Whisper from auto-detecting Icelandic/Nordic languages on short Hindi audio!
   if (preferredLang === 'hi-IN') {
     formData.append('language', 'hi');
+  } else {
+    formData.append('language', 'en');
   }
 
   // Domain-specific prompt primes Whisper to recognize Indian counter vocabulary,
   // party names, Hindi number words, auto parts, and financial terms accurately.
   formData.append(
     'prompt',
-    'Auto parts counter transactions in Hinglish and Hindi: Chintu, Suresh, Manoj, Ramesh, Bosch oil filter, Dayco belt, JAI patta 14-inch 16-inch, Castrol engine oil, cash, jama, diya, udhaar, baki, khata, rupaye, ek, do, teen, chaar, paanch.'
+    'Auto parts counter transactions in Hinglish and Hindi: Ramu, Chintu, Suresh, Manoj, Ramesh, Balaji, Kisan, Shri Hari, Bosch oil filter, Dayco belt, JAI patta 14-inch 16-inch, Castrol engine oil, cash, jama, diya, udhaar, baki, khata, rupaye, ek, do, teen, chaar, paanch.'
   );
 
   const controller = new AbortController();

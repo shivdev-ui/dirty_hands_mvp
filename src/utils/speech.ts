@@ -413,7 +413,12 @@ export class SpeechHandler {
         recorder.start(200); // Capture chunk every 200ms
 
         // Start Hardware Voice Activity Detection (VAD) loop:
-        // Automatically auto-submits when counter operator pauses speaking for > 1.2s!
+        // Automatically auto-submits when counter operator pauses speaking for > 800ms (YouTube style)!
+        let baselineNoise = 0.5;
+        let baselineSamples = 0;
+        let voiceDetected = false;
+        let lastVoiceTimestamp = 0;
+
         this.vadCheckInterval = setInterval(() => {
           if (!this.isListening || !this.analyser || !this.dataArray) return;
           this.analyser.getByteFrequencyData(this.dataArray as any);
@@ -423,16 +428,28 @@ export class SpeechHandler {
           }
           const avg = sum / this.dataArray.length;
 
-          // Sensitive VAD threshold for real laptop built-in microphones (avg > 0.45)
-          if (avg > 0.45) {
+          // Calibrate ambient room noise in the first 400ms (4 samples)
+          if (baselineSamples < 4) {
+            baselineNoise = Math.max(baselineNoise, avg);
+            baselineSamples++;
+            return;
+          }
+
+          // Voice threshold is ambient noise floor + 1.2 or 1.6x ambient
+          const voiceThreshold = Math.max(baselineNoise + 1.2, baselineNoise * 1.6, 1.0);
+
+          if (avg >= voiceThreshold) {
+            voiceDetected = true;
             this.vadActive = true;
+            lastVoiceTimestamp = Date.now();
             this.vadLastSpokeTime = Date.now();
           } else if (
-            this.vadActive &&
-            this.vadLastSpokeTime > 0 &&
-            Date.now() - this.vadLastSpokeTime > 1200
+            voiceDetected &&
+            lastVoiceTimestamp > 0 &&
+            Date.now() - lastVoiceTimestamp > 800
           ) {
-            // User finished speaking and paused for > 1.2s -> Auto-submit!
+            // Operator finished speaking and paused for > 800ms -> Auto-submit like YouTube!
+            voiceDetected = false;
             this.vadActive = false;
             this.finishAndSubmit();
           }
@@ -479,13 +496,24 @@ export class SpeechHandler {
               this.onTranscriptUpdate(combined, Boolean(finalTranscript));
             }
 
-            // Fallback silence timer for Web Speech API
+            // Fast auto-submit after 750ms silence pause (YouTube style!)
             if (this.silenceTimer) clearTimeout(this.silenceTimer);
             this.silenceTimer = setTimeout(() => {
-              if (this.currentTranscript && this.onAutoSubmit) {
+              if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+                console.log('YouTube style auto-submit after 750ms speech pause:', this.currentTranscript);
                 this.finishAndSubmit();
               }
-            }, 1200);
+            }, 750);
+          }
+        };
+
+        // Native Chrome speech endpointer event (fires the instant speaker pauses)
+        rec.onspeechend = () => {
+          if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+            if (this.silenceTimer) clearTimeout(this.silenceTimer);
+            this.silenceTimer = setTimeout(() => {
+              this.finishAndSubmit();
+            }, 350);
           }
         };
 
