@@ -7,6 +7,7 @@ export const INITIAL_INVENTORY: InventorySKU[] = [
   { id: 'bosch-hd', code: 'BSH-OF-420', name: 'Bosch Oil Filter (HD)', hi: 'बॉश हेवी ड्यूटी फ़िल्टर', category: 'Filters & Belts', rate: 420, stock: 9, max: 15 },
   { id: 'dayco-belt', code: 'DYC-FB-450', name: 'Dayco Fan Belt', hi: 'डेको फैन बेल्ट', category: 'Filters & Belts', rate: 450, stock: 10, max: 16 },
   { id: 'skf-bearing', code: 'SKF-WB-322', name: 'SKF Wheel Bearing 32216', hi: 'एसकेएफ व्हील बेयरिंग', category: 'Bearings', rate: 890, stock: 3, max: 12 },
+  { id: 'tata-clutch', code: 'TT-CP-2518', name: 'Tata 2518 Clutch Plate', hi: 'टाटा 2518 क्लच प्लेट', category: 'Clutch & Transmission', rate: 3800, stock: 0, max: 8 },
 ];
 
 export const INITIAL_PARTIES: PartyAccount[] = [

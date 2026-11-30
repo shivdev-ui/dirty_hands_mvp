@@ -754,6 +754,46 @@ export function parseSmartLocalHinglish(
     if (!intents.includes('SALE')) intents.push('SALE');
   }
 
+  // Tata 2518 Clutch Plate (Sale)
+  const isClutchSale = (lower.includes('clutch') || lower.includes('2518') || stripped.includes('क्लच')) && !hasReturn;
+  if (isClutchSale) {
+    const clutchMatch = stripped.match(
+      /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s+)?(?:tata|टाटा)?\s*(?:2518)?\s*(?:clutch|clutch\s+plate|क्लच|क्लच\s+प्लेट)(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच))?)/iu
+    );
+    const qBefore = clutchMatch && clutchMatch[1] ? parseHindiOrDigit(clutchMatch[1]) : null;
+    const qAfter = clutchMatch && clutchMatch[2] ? parseHindiOrDigit(clutchMatch[2]) : null;
+    const qty = qAfter || qBefore || 1;
+    sales.push({
+      rawAlias: 'Tata 2518 clutch plate',
+      resolvedQuantity: qty,
+      resolvedSku: 'tata-clutch',
+      resolvedName: 'Tata 2518 Clutch Plate',
+      unitPrice: 3800,
+      total: qty * 3800,
+    });
+    if (!intents.includes('SALE')) intents.push('SALE');
+  }
+
+  // SKF Wheel Bearing 32216 (Sale)
+  const isBearingSale = (lower.includes('bearing') || lower.includes('32216') || lower.includes('skf') || stripped.includes('बेयरिंग')) && !hasReturn;
+  if (isBearingSale) {
+    const bearingMatch = stripped.match(
+      /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s+)?(?:skf|wheel)?\s*(?:bearing|32216|बेयरिंग)(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच))?)/iu
+    );
+    const qBefore = bearingMatch && bearingMatch[1] ? parseHindiOrDigit(bearingMatch[1]) : null;
+    const qAfter = bearingMatch && bearingMatch[2] ? parseHindiOrDigit(bearingMatch[2]) : null;
+    const qty = qAfter || qBefore || 1;
+    sales.push({
+      rawAlias: 'SKF Wheel Bearing 32216',
+      resolvedQuantity: qty,
+      resolvedSku: 'skf-bearing',
+      resolvedName: 'SKF Wheel Bearing 32216',
+      unitPrice: 890,
+      total: qty * 890,
+    });
+    if (!intents.includes('SALE')) intents.push('SALE');
+  }
+
   // 3b. Ambiguous Product Crosscheck Detection (e.g. "Ramesh ne do patta lekar gaya")
   let ambiguousItem: AmbiguousItemDisambiguation | undefined = undefined;
 
@@ -1051,7 +1091,7 @@ export function generateVisualTokens(rawText: string): VisualToken[] {
 function tokenizeEntities(text: string): VisualToken[] {
   const tokens: VisualToken[] = [];
   
-  const entityRegex = /\b(Manoj|Shri Hari|Suresh Auto|Suresh Kumar|Suresh|Ramesh Motors|Gupta Ji Transport|Sharma Garage|14-inch JAI patta|16-inch JAI patta|16-inch Jay Patta|16-inch|14-inch|Bosch oil filters?|boss oil filter|bosh filter|Dayco belts?|daiko belt|Castrol CRB|Tata 2518|dibbi|\d+\s*cash|\d+\s*rokad|\d+\s*jama|\d+\s*diya|paid\s*\d+|udhaar|udhar|baki|khata)\b/gi;
+  const entityRegex = /\b(Manoj|Shri Hari|Suresh Auto|Suresh Kumar|Suresh|Ramesh Motors|Gupta Ji Transport|Sharma Garage|14-inch JAI patta|16-inch JAI patta|16-inch Jay Patta|16-inch|14-inch|Bosch oil filters?|boss oil filter|bosh filter|Dayco belts?|daiko belt|Castrol CRB|Tata 2518 clutch plate|Tata clutch plate|clutch plate|SKF Wheel Bearing 32216|SKF bearing|bearing|Tata 2518|dibbi|\d+\s*cash|\d+\s*rokad|\d+\s*jama|\d+\s*diya|paid\s*\d+|udhaar|udhar|baki|khata)\b/gi;
   
   let lastIndex = 0;
   let m: RegExpExecArray | null;

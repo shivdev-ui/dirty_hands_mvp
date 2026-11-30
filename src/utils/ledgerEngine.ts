@@ -5,7 +5,68 @@ import {
   Party,
   TransactionRecord,
   ItemizedCalculationLine,
+  ExtractedSaleItem,
 } from '../types';
+
+export interface StockCheckItem {
+  item: StockItem;
+  requestedQty: number;
+  availableQty: number;
+  sale: ExtractedSaleItem;
+}
+
+export interface StockCheckResult {
+  hasZeroStock: boolean;
+  hasInsufficientStock: boolean;
+  zeroStockItems: StockCheckItem[];
+  insufficientStockItems: StockCheckItem[];
+}
+
+export function checkStockAvailability(
+  command: StrictParsedCommand,
+  stockInventory: StockItem[]
+): StockCheckResult {
+  const zeroStockItems: StockCheckItem[] = [];
+  const insufficientStockItems: StockCheckItem[] = [];
+
+  for (const sale of command.sales) {
+    if (sale.isJustInTime) continue;
+
+    const item = stockInventory.find(
+      s =>
+        (s.id && s.id === sale.resolvedSku) ||
+        (s.code && s.code === sale.resolvedSku) ||
+        (s.sku && s.sku === sale.resolvedSku) ||
+        (s.name && s.name.toLowerCase() === sale.rawAlias.toLowerCase())
+    );
+
+    if (item) {
+      const available = item.stock ?? item.quantity ?? 0;
+      if (available <= 0) {
+        zeroStockItems.push({
+          item,
+          requestedQty: sale.resolvedQuantity,
+          availableQty: 0,
+          sale,
+        });
+      } else if (available < sale.resolvedQuantity) {
+        insufficientStockItems.push({
+          item,
+          requestedQty: sale.resolvedQuantity,
+          availableQty: available,
+          sale,
+        });
+      }
+    }
+  }
+
+  return {
+    hasZeroStock: zeroStockItems.length > 0,
+    hasInsufficientStock: insufficientStockItems.length > 0,
+    zeroStockItems,
+    insufficientStockItems,
+  };
+}
 
 export function computeDeterministicMath(
   command: StrictParsedCommand,

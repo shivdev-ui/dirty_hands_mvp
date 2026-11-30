@@ -8,6 +8,14 @@ export const repository = {
     const invCount = await db.inventory.count();
     if (invCount === 0) {
       await this.resetToFactoryState();
+    } else {
+      // Ensure any newly added inventory items (e.g. Tata 2518 Clutch Plate) are present
+      for (const item of INITIAL_INVENTORY) {
+        const existing = await db.inventory.get(item.id);
+        if (!existing) {
+          await db.inventory.put(item);
+        }
+      }
     }
     return this.getAppState();
   },

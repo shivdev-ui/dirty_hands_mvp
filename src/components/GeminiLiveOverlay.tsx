@@ -564,6 +564,38 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 <button
                   type="button"
                   onClick={() =>
+                    handleQuickChipClick('Ramesh ne Tata clutch plate leke gaya')
+                  }
+                  className="glass-chip"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderColor: 'rgba(239, 68, 68, 0.55)',
+                    color: '#F87171',
+                    fontWeight: 600,
+                  }}
+                >
+                  Tata Clutch (0 Stock Guard)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleQuickChipClick('Ramesh ne 5 SKF wheel bearing leke gaya')
+                  }
+                  className="glass-chip"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11.5px',
+                    borderColor: 'rgba(245, 158, 11, 0.55)',
+                    color: '#FBBF24',
+                    fontWeight: 600,
+                  }}
+                >
+                  5 SKF (Partial Stock Guard)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
                     handleQuickChipClick('Ramu ka 2 Bosch oil filter udhaar')
                   }
                   className="glass-chip"

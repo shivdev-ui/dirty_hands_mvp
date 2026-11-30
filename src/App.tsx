@@ -22,7 +22,7 @@ import { FluidOrb } from './utils/fluidOrb';
 import { soundEngine } from './utils/audioSynth';
 import { speechHandler } from './utils/speech';
 import { extractStructuredCommand, extractLiveEntities, detectSpokenLanguage } from './utils/nlpParser';
-import { computeDeterministicMath } from './utils/ledgerEngine';
+import { computeDeterministicMath, checkStockAvailability } from './utils/ledgerEngine';
 import { formatINR } from './utils/format';
 import { buildWhatsAppInvoiceUrl } from './utils/whatsapp';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
@@ -320,7 +320,8 @@ const MainApp: React.FC = () => {
       targetParty: PartyAccount,
       parsed: StrictParsedCommand,
       math: MathBreakdown,
-      rawText: string
+      rawText: string,
+      inventoryOverride?: InventorySKU[]
     ) => {
       stopListenRing();
       setLiveStep('commit');
@@ -395,13 +396,14 @@ const MainApp: React.FC = () => {
       };
 
       // Calculate Stock Deltas
+      const inv = inventoryOverride || appState.inventory;
       const stockDeltas: { skuId: string; stockDelta: number }[] = [];
       parsed.returns.forEach((r: ExtractedReturnItem) => {
-        const item = appState.inventory.find((s) => s.id === r.resolvedSku || s.code === r.resolvedSku);
+        const item = inv.find((s) => s.id === r.resolvedSku || s.code === r.resolvedSku);
         if (item) stockDeltas.push({ skuId: item.id, stockDelta: +r.quantity });
       });
       parsed.sales.forEach((s: ExtractedSaleItem) => {
-        const item = appState.inventory.find((i) => i.id === s.resolvedSku || i.code === s.resolvedSku);
+        const item = inv.find((i) => i.id === s.resolvedSku || i.code === s.resolvedSku);
         if (item) stockDeltas.push({ skuId: item.id, stockDelta: -s.resolvedQuantity });
       });
 
@@ -437,9 +439,254 @@ const MainApp: React.FC = () => {
 
   // Proceed with matched party, evaluate credit risk, and speak pushback if overdue
   const proceedWithMatchedParty = useCallback(
-    async (targetParty: PartyAccount, parsed: StrictParsedCommand, rawText: string) => {
-      const math = computeDeterministicMath(parsed, appState.inventory);
+    async (
+      targetParty: PartyAccount,
+      parsed: StrictParsedCommand,
+      rawText: string,
+      inventoryOverride?: InventorySKU[]
+    ) => {
+      const inv = inventoryOverride || appState.inventory;
+      const math = computeDeterministicMath(parsed, inv);
       pendingContextRef.current = { parsed, rawText, targetParty, math };
+
+      // 1. INVENTORY STOCK GUARDRAIL CHECK
+      const stockCheck = checkStockAvailability(parsed, inv);
+
+      // 1A. ZERO STOCK (Out of stock: 0 units available)
+      if (stockCheck.hasZeroStock) {
+        const outItem = stockCheck.zeroStockItems[0];
+        setLiveStep('pushback');
+        orbsRef.current.hero?.setMode('amber', 0.88);
+        soundEngine.playTone('warn');
+        setLiveKickerText('Inventory Guardrail · Out of Stock Alert');
+        const lang = detectSpokenLanguage(rawText);
+
+        if (lang === 'hi') {
+          setLiveCaptionHtml(
+            `“<span class="c-amber">⚠️ Out of Stock:</span> <strong>${outItem.item.name}</strong> dukan me <span class="c-amber">0 bacha hai</span>. Phir bhi bechein ya restock karein?”`
+          );
+          setLiveTimerHint('Restock ya sell anyway boliye…');
+        } else {
+          setLiveCaptionHtml(
+            `“<span class="c-amber">⚠️ Out of Stock:</span> <strong>${outItem.item.name}</strong> has <span class="c-amber">0 units in stock</span>. Still sell or restock?”`
+          );
+          setLiveTimerHint('Speaking out-of-stock warning… mic opens automatically');
+        }
+
+        setLiveMathStripHtml(
+          `<span class="c-amber" style="font-weight:700;">Stock: 0 Available</span> <span class="math-sep">·</span> Requested: ${outItem.requestedQty} <span class="math-sep">·</span> Rate: ${formatINR(outItem.item.rate)}`
+        );
+
+        setCustomChips([
+          {
+            label: `📦 Restock +5 & Sell (${formatINR(outItem.requestedQty * outItem.item.rate)})`,
+            color: '#10B981',
+            onClick: async () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              const updatedState = await repository.restockSKU(outItem.item.id, 5);
+              setAppState(updatedState);
+              showToast(`Restocked +5 ${outItem.item.name}`);
+              proceedWithMatchedParty(targetParty, parsed, rawText, updatedState.inventory);
+            },
+          },
+          {
+            label: `⚠️ Sell Anyway (Backorder)`,
+            color: '#F59E0B',
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              const bypassParsed: StrictParsedCommand = {
+                ...parsed,
+                sales: parsed.sales.map((s) =>
+                  s.resolvedSku === outItem.sale.resolvedSku ? { ...s, isJustInTime: true } : s
+                ),
+              };
+              proceedWithMatchedParty(targetParty, bypassParsed, rawText, inv);
+            },
+          },
+          {
+            label: `❌ Park in Review / Cancel`,
+            color: '#EF4444',
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              parkInReview(`Out of stock guardrail: ${outItem.item.name} (0 available)`, rawText);
+            },
+          },
+        ]);
+
+        const promptVoice =
+          lang === 'hi'
+            ? `${outItem.item.name} out of stock hai, dukan me zero bacha hai. Phir bhi bechein ya restock karein?`
+            : `${outItem.item.name} is out of stock, zero available. Still sell or restock?`;
+
+        soundEngine.speakPrompt(
+          promptVoice,
+          () => {
+            startListenRing(6, '#FBBF24', () => {
+              parkInReview('Parked during zero-stock pushback timeout', rawText);
+            });
+            speechHandler.startListening(async (ans) => {
+              const low = ans.toLowerCase();
+              if (low.includes('restock') || low.includes('stock') || low.includes('add') || low.includes('manga')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                const updatedState = await repository.restockSKU(outItem.item.id, 5);
+                setAppState(updatedState);
+                showToast(`Restocked +5 ${outItem.item.name}`);
+                proceedWithMatchedParty(targetParty, parsed, rawText, updatedState.inventory);
+              } else if (low.includes('becho') || low.includes('sell') || low.includes('approve') || low.includes('haan') || low.includes('yes') || low.includes('kar do')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                const bypassParsed: StrictParsedCommand = {
+                  ...parsed,
+                  sales: parsed.sales.map((s) =>
+                    s.resolvedSku === outItem.sale.resolvedSku ? { ...s, isJustInTime: true } : s
+                  ),
+                };
+                proceedWithMatchedParty(targetParty, bypassParsed, rawText, inv);
+              } else if (low.includes('cancel') || low.includes('no') || low.includes('nahi') || low.includes('ruko') || low.includes('park')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                parkInReview(`Dismissed by user: ${outItem.item.name} zero-stock`, rawText);
+              }
+            });
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
+        );
+        return;
+      }
+
+      // 1B. INSUFFICIENT STOCK (e.g. requested 5, but only 3 in stock)
+      if (stockCheck.hasInsufficientStock) {
+        const insItem = stockCheck.insufficientStockItems[0];
+        setLiveStep('pushback');
+        orbsRef.current.hero?.setMode('amber', 0.88);
+        soundEngine.playTone('warn');
+        setLiveKickerText('Inventory Guardrail · Partial Stock Alert');
+        const lang = detectSpokenLanguage(rawText);
+
+        if (lang === 'hi') {
+          setLiveCaptionHtml(
+            `“<span class="c-amber">⚠️ Insufficient Stock:</span> <strong>${insItem.item.name}</strong> ke sirf <span class="c-amber">${insItem.availableQty} bache hain</span> (mange: ${insItem.requestedQty}). Sirf ${insItem.availableQty} bechein ya restock karein?”`
+          );
+          setLiveTimerHint('Sell available ya restock boliye…');
+        } else {
+          setLiveCaptionHtml(
+            `“<span class="c-amber">⚠️ Insufficient Stock:</span> Only <span class="c-amber">${insItem.availableQty} units of ${insItem.item.name}</span> available (requested: ${insItem.requestedQty}). Sell ${insItem.availableQty} or restock?”`
+          );
+          setLiveTimerHint('Speaking partial stock alert… mic opens automatically');
+        }
+
+        setLiveMathStripHtml(
+          `<span class="c-amber" style="font-weight:700;">Available: ${insItem.availableQty}</span> <span class="math-sep">·</span> Requested: ${insItem.requestedQty} <span class="math-sep">·</span> Unit Rate: ${formatINR(insItem.item.rate)}`
+        );
+
+        setCustomChips([
+          {
+            label: `Sell ${insItem.availableQty} Available (${formatINR(insItem.availableQty * insItem.item.rate)})`,
+            color: '#3B82F6',
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              const adjustedParsed: StrictParsedCommand = {
+                ...parsed,
+                sales: parsed.sales.map((s) =>
+                  s.resolvedSku === insItem.sale.resolvedSku
+                    ? {
+                        ...s,
+                        resolvedQuantity: insItem.availableQty,
+                        total: insItem.availableQty * (s.unitPrice || insItem.item.rate),
+                      }
+                    : s
+                ),
+              };
+              proceedWithMatchedParty(targetParty, adjustedParsed, rawText);
+            },
+          },
+          {
+            label: `📦 Restock +5 & Sell ${insItem.requestedQty} (${formatINR(insItem.requestedQty * insItem.item.rate)})`,
+            color: '#10B981',
+            onClick: async () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              const updatedState = await repository.restockSKU(insItem.item.id, 5);
+              setAppState(updatedState);
+              showToast(`Restocked +5 ${insItem.item.name}`);
+              proceedWithMatchedParty(targetParty, parsed, rawText, updatedState.inventory);
+            },
+          },
+          {
+            label: `❌ Cancel`,
+            color: '#EF4444',
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              parkInReview(`Partial stock: ${insItem.item.name} (${insItem.availableQty} of ${insItem.requestedQty})`, rawText);
+            },
+          },
+        ]);
+
+        const promptVoice =
+          lang === 'hi'
+            ? `${insItem.item.name} ke sirf ${insItem.availableQty} bache hain, jabki ${insItem.requestedQty} mange hain. Sirf ${insItem.availableQty} bechein ya restock karein?`
+            : `Only ${insItem.availableQty} of ${insItem.item.name} available. Sell ${insItem.availableQty} or restock?`;
+
+        soundEngine.speakPrompt(
+          promptVoice,
+          () => {
+            startListenRing(6, '#FBBF24', () => {
+              parkInReview('Parked during partial stock timeout', rawText);
+            });
+            speechHandler.startListening(async (ans) => {
+              const low = ans.toLowerCase();
+              if (low.includes('available') || low.includes('jitna hai') || low.includes('bache hue') || low.includes('theek') || low.includes('haan')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                const adjustedParsed: StrictParsedCommand = {
+                  ...parsed,
+                  sales: parsed.sales.map((s) =>
+                    s.resolvedSku === insItem.sale.resolvedSku
+                      ? {
+                          ...s,
+                          resolvedQuantity: insItem.availableQty,
+                          total: insItem.availableQty * (s.unitPrice || insItem.item.rate),
+                        }
+                      : s
+                  ),
+                };
+                proceedWithMatchedParty(targetParty, adjustedParsed, rawText);
+              } else if (low.includes('restock') || low.includes('stock') || low.includes('add') || low.includes('manga')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                const updatedState = await repository.restockSKU(insItem.item.id, 5);
+                setAppState(updatedState);
+                showToast(`Restocked +5 ${insItem.item.name}`);
+                proceedWithMatchedParty(targetParty, parsed, rawText, updatedState.inventory);
+              } else if (low.includes('cancel') || low.includes('no') || low.includes('nahi') || low.includes('ruko') || low.includes('park')) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                parkInReview(`Dismissed by user: partial stock ${insItem.item.name}`, rawText);
+              }
+            });
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
+        );
+        return;
+      }
 
       const overdueAmt = targetParty.overdue ?? (targetParty.overdueDays >= 15 ? targetParty.balance : 0);
 
@@ -500,7 +747,7 @@ const MainApp: React.FC = () => {
               ) {
                 stopListenRing();
                 speechHandler.stopListening();
-                commitTransactionAtomic(targetParty, parsed, math, rawText);
+                commitTransactionAtomic(targetParty, parsed, math, rawText, inv);
               } else if (
                 low.includes('cancel') ||
                 low.includes('park') ||
@@ -521,7 +768,7 @@ const MainApp: React.FC = () => {
       }
 
       // No overdue risk -> Commit directly
-      await commitTransactionAtomic(targetParty, parsed, math, rawText);
+      await commitTransactionAtomic(targetParty, parsed, math, rawText, inv);
     },
     [appState.inventory, commitTransactionAtomic, parkInReview, startListenRing, stopListenRing]
   );
