@@ -497,9 +497,9 @@ export const GeminiLiveOverlay: React.FC<GeminiLiveOverlayProps> = ({
                 onChange={(e) => setCustomInputValue(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.code === 'Space' && !customInputValue.trim()) {
-                    // Prevent phantom space insertion when Spacebar is used as Push-To-Talk
+                    // Prevent phantom space insertion and blur so Space acts as Foot-Pedal / Push-To-Talk
                     e.preventDefault();
-                    onAdvanceStep();
+                    (e.target as HTMLElement).blur();
                   }
                 }}
               />

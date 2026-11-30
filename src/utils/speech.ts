@@ -27,6 +27,7 @@ export class SpeechHandler {
   private vadCheckInterval: any = null;
   private hasProcessedSubmission: boolean = false;
   private selectedDeviceId: string | null = null;
+  private isPushToTalkHeld: boolean = false;
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -92,6 +93,60 @@ export class SpeechHandler {
     } catch (_) {}
 
     return this.selectedDeviceId;
+  }
+
+  // Foot-Pedal / Push-To-Talk state management
+  public setPushToTalk(held: boolean): void {
+    this.isPushToTalkHeld = held;
+    if (held) {
+      if (this.silenceTimer) {
+        clearTimeout(this.silenceTimer);
+        this.silenceTimer = null;
+      }
+    } else {
+      if (this.isListening) {
+        const hasText = Boolean(this.currentTranscript && this.currentTranscript.trim().length >= 3);
+        const hasSpokenRecently = this.vadLastSpokeTime > 0 && Date.now() - this.vadLastSpokeTime < 2500;
+        if (hasText || hasSpokenRecently) {
+          this.finishAndSubmit();
+        }
+      }
+    }
+  }
+
+  public getIsPushToTalk(): boolean {
+    return this.isPushToTalkHeld;
+  }
+
+  // Adaptive silence threshold based on counter dictation context
+  // Prevents cutting off multi-item dictation and natural breathing pauses
+  public calculateSilenceDelay(transcript: string): number {
+    if (!transcript) return 1800;
+    const clean = transcript.toLowerCase().trim().replace(/[.,?!;:]/g, '');
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return 1800;
+
+    const lastWord = words[words.length - 1] || '';
+    const lastTwoWords = words.length >= 2 ? `${words[words.length - 2]} ${lastWord}` : '';
+
+    // Conjunctions, prepositions, numbers, or pause fillers indicating multi-item dictation
+    const connectiveWords = new Set([
+      'aur', 'and', 'plus', 'or', 'ya', 'ka', 'ki', 'ke', 'ko', 'ne', 'se',
+      'lekar', 'leke', 'diya', 'wait', 'ruko', 'ek', 'do', 'teen', 'chaar', 'paanch',
+      'bhi', 'phir', 'baki', 'baaki', 'saath', 'with', 'also'
+    ]);
+
+    if (connectiveWords.has(lastWord) || connectiveWords.has(lastTwoWords)) {
+      return 2800; // 2.8s generous pause for thinking / checking stock
+    }
+
+    // For multi-item transactions (>= 4 words), give 2000ms comfortable breathing gap between clauses
+    if (words.length >= 4) {
+      return 2000;
+    }
+
+    // Default hands-free pause
+    return 1800;
   }
 
   public isAvailable(): boolean {
@@ -575,14 +630,17 @@ export class SpeechHandler {
             lastVoiceTimestamp = Date.now();
             this.vadLastSpokeTime = Date.now();
           } else if (
+            !this.isPushToTalkHeld &&
             voiceDetected &&
-            lastVoiceTimestamp > 0 &&
-            Date.now() - lastVoiceTimestamp > 800
+            lastVoiceTimestamp > 0
           ) {
-            // Operator finished speaking and paused for > 800ms -> Auto-submit like YouTube!
-            voiceDetected = false;
-            this.vadActive = false;
-            this.finishAndSubmit();
+            const silenceDelay = this.calculateSilenceDelay(this.currentTranscript || '');
+            if (Date.now() - lastVoiceTimestamp >= silenceDelay) {
+              // Natural conversational silence reached -> Auto-submit!
+              voiceDetected = false;
+              this.vadActive = false;
+              this.finishAndSubmit();
+            }
           }
         }, 100);
       } catch (micErr: any) {
@@ -627,24 +685,31 @@ export class SpeechHandler {
               this.onTranscriptUpdate(combined, Boolean(finalTranscript));
             }
 
-            // Fast auto-submit after 750ms silence pause (YouTube style!)
-            if (this.silenceTimer) clearTimeout(this.silenceTimer);
-            this.silenceTimer = setTimeout(() => {
-              if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
-                console.log('YouTube style auto-submit after 750ms speech pause:', this.currentTranscript);
-                this.finishAndSubmit();
-              }
-            }, 750);
+            // Adaptive silence auto-submit (1.8s - 2.8s) tailored for multi-item counter dictation
+            if (!this.isPushToTalkHeld) {
+              const delay = this.calculateSilenceDelay(combined);
+              if (this.silenceTimer) clearTimeout(this.silenceTimer);
+              this.silenceTimer = setTimeout(() => {
+                if (!this.isPushToTalkHeld && this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+                  console.log(`Auto-submit after ${delay}ms natural conversational pause:`, this.currentTranscript);
+                  this.finishAndSubmit();
+                }
+              }, delay);
+            }
           }
         };
 
-        // Native Chrome speech endpointer event (fires the instant speaker pauses)
+        // Native Chrome speech endpointer event (fires on slight voice volume dip)
+        // Never cut off prematurely on breathing pauses! Use the full adaptive silence delay.
         rec.onspeechend = () => {
-          if (this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+          if (!this.isPushToTalkHeld && this.currentTranscript && this.currentTranscript.trim() && this.onAutoSubmit) {
+            const delay = Math.max(1800, this.calculateSilenceDelay(this.currentTranscript));
             if (this.silenceTimer) clearTimeout(this.silenceTimer);
             this.silenceTimer = setTimeout(() => {
-              this.finishAndSubmit();
-            }, 350);
+              if (!this.isPushToTalkHeld && this.currentTranscript && this.currentTranscript.trim()) {
+                this.finishAndSubmit();
+              }
+            }, delay);
           }
         };
 
@@ -728,6 +793,7 @@ export class SpeechHandler {
   // Stop listening cleanly and release all hardware streams
   public stopListening(): string {
     this.isListening = false;
+    this.isPushToTalkHeld = false;
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);
       this.silenceTimer = null;
@@ -780,6 +846,7 @@ export class SpeechHandler {
   public finishAndSubmit(): void {
     if (!this.isListening) return;
     this.isListening = false;
+    this.isPushToTalkHeld = false;
 
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);

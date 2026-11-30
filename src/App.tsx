@@ -810,7 +810,11 @@ const MainApp: React.FC = () => {
     setLiveKickerText('Live Microphone Active · Listening');
     setLiveCaptionHtml('“Listening… speak counter command in Hinglish, Hindi, or English”');
     setLiveMathStripHtml(null);
-    setLiveTimerHint('Mic open · Fluid orb reacts to your voice · 1.2s pause auto-submits');
+    setLiveTimerHint(
+      speechHandler.getIsPushToTalk()
+        ? '🟢 Foot-Pedal Held (Spacebar) · Speak freely, release Space to commit'
+        : 'Mic open · Speaks naturally with auto-pause commit (or hold Space for foot-pedal)'
+    );
 
     // Start Web Speech Recognition directly with full mic access (clean, proven 05520ac logic)
     speechHandler.startListening(
@@ -1213,7 +1217,14 @@ const MainApp: React.FC = () => {
           e.preventDefault();
           activeEl.blur();
           soundEngine.playFootPedal(true);
-          handleAdvanceLiveStep();
+          speechHandler.setPushToTalk(true);
+          if (!isLiveOpen) {
+            startLiveVoiceSession();
+          } else if (liveStep === 'dictating') {
+            setLiveTimerHint('🟢 Foot-Pedal Held (Spacebar) · Speak freely, release Space to commit');
+          } else {
+            handleAdvanceLiveStep();
+          }
           return;
         }
         // Allow regular typing if input has words
@@ -1228,8 +1239,11 @@ const MainApp: React.FC = () => {
       if (e.code === 'Space' && !e.repeat && currentView === 'desktop') {
         e.preventDefault();
         soundEngine.playFootPedal(true);
+        speechHandler.setPushToTalk(true);
         if (!isLiveOpen) {
           startLiveVoiceSession();
+        } else if (liveStep === 'dictating') {
+          setLiveTimerHint('🟢 Foot-Pedal Held (Spacebar) · Speak freely, release Space to commit');
         } else {
           handleAdvanceLiveStep();
         }
@@ -1237,8 +1251,13 @@ const MainApp: React.FC = () => {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
+      if (e.code === 'Space' && currentView === 'desktop') {
         soundEngine.playFootPedal(false);
+        const wasPTT = speechHandler.getIsPushToTalk();
+        speechHandler.setPushToTalk(false);
+        if (wasPTT && isLiveOpen && liveStep === 'dictating') {
+          setLiveTimerHint('Mic open · Speaks naturally with auto-pause commit (or hold Space for foot-pedal)');
+        }
       }
     };
 
@@ -1248,7 +1267,7 @@ const MainApp: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isLiveOpen, isUndoVisible, currentView, startLiveVoiceSession, handleAdvanceLiveStep, closeLiveVoice, handleUndo]);
+  }, [isLiveOpen, liveStep, isUndoVisible, currentView, startLiveVoiceSession, handleAdvanceLiveStep, closeLiveVoice, handleUndo]);
 
   // Dynamic context chips for current live step
   const liveChips = [];
