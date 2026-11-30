@@ -305,9 +305,17 @@ export class SpeechHandler {
           audioConstraints.deviceId = { exact: this.selectedDeviceId };
         }
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraints,
-        });
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+          });
+        } catch (_) {
+          // Direct fallback to default device mic (like YouTube does)
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+        }
 
         if (!this.isListening) {
           stream.getTracks().forEach((t) => t.stop());
