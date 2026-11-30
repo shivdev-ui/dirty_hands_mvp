@@ -21,7 +21,7 @@ import { repository } from './db/repository';
 import { FluidOrb } from './utils/fluidOrb';
 import { soundEngine } from './utils/audioSynth';
 import { speechHandler } from './utils/speech';
-import { extractStructuredCommand, extractLiveEntities } from './utils/nlpParser';
+import { extractStructuredCommand, extractLiveEntities, detectSpokenLanguage } from './utils/nlpParser';
 import { computeDeterministicMath } from './utils/ledgerEngine';
 import { formatINR } from './utils/format';
 import { buildWhatsAppInvoiceUrl } from './utils/whatsapp';
@@ -449,9 +449,19 @@ const MainApp: React.FC = () => {
         orbsRef.current.hero?.setMode('amber', 0.72);
         soundEngine.playTone('warn');
         setLiveKickerText('Proactive Credit Risk Pushback');
-        setLiveCaptionHtml(
-          `“Heads up — <span class="entity-bold">${targetParty.name}</span> has <span class="c-amber">${formatINR(overdueAmt)}</span> overdue. Still approve <span class="entity-bold">${formatINR(math.netUdhaar)}</span>?”`
-        );
+        const lang = detectSpokenLanguage(rawText);
+
+        if (lang === 'hi') {
+          setLiveCaptionHtml(
+            `“${targetParty.name} ka <span class="c-amber">${formatINR(overdueAmt)} purana udhaar</span> baki hai. Approve karein <span class="entity-bold">${formatINR(math.netUdhaar)}</span>?”`
+          );
+          setLiveTimerHint('Approve ya cancel boliye…');
+        } else {
+          setLiveCaptionHtml(
+            `“Heads up — <span class="entity-bold">${targetParty.name}</span> has <span class="c-amber">${formatINR(overdueAmt)}</span> overdue. Still approve <span class="entity-bold">${formatINR(math.netUdhaar)}</span>?”`
+          );
+          setLiveTimerHint('Speaking credit alert… mic opens automatically');
+        }
 
         const stripTokens: string[] = [];
         if (math.swapDelta !== 0) {
@@ -466,10 +476,13 @@ const MainApp: React.FC = () => {
         stripTokens.push(`<span class="c-amber" style="font-weight:600;">→ +${formatINR(math.netUdhaar)} Udhaar</span>`);
         setLiveMathStripHtml(stripTokens.join(' <span class="math-sep">·</span> '));
 
-        setLiveTimerHint('Speaking credit alert… mic opens automatically');
+        const promptVoice =
+          lang === 'hi'
+            ? `${targetParty.name} ka ${overdueAmt} purana udhaar baki hai. Phir bhi approve karein?`
+            : `Heads up, ${targetParty.name} has ${overdueAmt} overdue. Still approve ${math.netUdhaar}?`;
 
         soundEngine.speakPrompt(
-          `Heads up, ${targetParty.name} has ${overdueAmt} overdue. Still approve ${math.netUdhaar}?`,
+          promptVoice,
           () => {
             startListenRing(5, '#FBBF24', () => {
               parkInReview('Parked during overdue pushback timeout', rawText);
@@ -477,17 +490,32 @@ const MainApp: React.FC = () => {
             // Auto-reopen mic to listen for "approve" or "cancel"
             speechHandler.startListening((ans) => {
               const low = ans.toLowerCase();
-              if (low.includes('approve') || low.includes('haan') || low.includes('yes') || low.includes('ok')) {
+              if (
+                low.includes('approve') ||
+                low.includes('haan') ||
+                low.includes('yes') ||
+                low.includes('ok') ||
+                low.includes('theek') ||
+                low.includes('kar do')
+              ) {
                 stopListenRing();
                 speechHandler.stopListening();
                 commitTransactionAtomic(targetParty, parsed, math, rawText);
-              } else if (low.includes('cancel') || low.includes('park') || low.includes('no') || low.includes('nahi')) {
+              } else if (
+                low.includes('cancel') ||
+                low.includes('park') ||
+                low.includes('no') ||
+                low.includes('nahi') ||
+                low.includes('ruko') ||
+                low.includes('mat karo')
+              ) {
                 stopListenRing();
                 speechHandler.stopListening();
                 parkInReview('Dismissed by user during credit warning', rawText);
               }
             });
-          }
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
         );
         return;
       }
@@ -520,9 +548,16 @@ const MainApp: React.FC = () => {
         total: cand.rate * qty,
       };
 
+      const remainingSales = (parsed.sales || []).filter(
+        (s) =>
+          !s.rawAlias.toLowerCase().includes('patta') &&
+          !s.rawAlias.toLowerCase().includes('pata') &&
+          !s.rawAlias.toLowerCase().includes('kamani')
+      );
+
       const resolvedParsed: StrictParsedCommand = {
         ...parsed,
-        sales: [resolvedSale],
+        sales: [...remainingSales, resolvedSale],
         ambiguousItem: undefined,
         isZeroValue: false,
       };
@@ -546,15 +581,25 @@ const MainApp: React.FC = () => {
         const amb = parsed.ambiguousItem;
         const c1 = amb.candidates[0];
         const c2 = amb.candidates[1];
+        const lang = detectSpokenLanguage(text);
+
         pendingContextRef.current = { parsed, rawText: text, targetParty };
         setLiveStep('disambiguate');
         orbsRef.current.hero?.setMode('cool', 0.65);
-        setLiveKickerText(`Clarifying Product · ${amb.rawAlias}`);
-        setLiveCaptionHtml(
-          `“<span class="entity-bold">${c1.name} (${formatINR(c1.rate)})</span> or <span class="entity-bold">${c2.name} (${formatINR(c2.rate)})</span>?”`
-        );
-        setLiveMathStripHtml(null);
-        setLiveTimerHint('Speaking question… choose variant or speak 14 / 16');
+
+        if (lang === 'hi') {
+          setLiveKickerText(`Clarifying Product · ${amb.rawAlias} (14 ya 16 inch?)`);
+          setLiveCaptionHtml(
+            `“<span class="entity-bold">${c1.name} (${formatINR(c1.rate)})</span> ya <span class="entity-bold">${c2.name} (${formatINR(c2.rate)})</span>?”`
+          );
+          setLiveTimerHint('14 ya 16 inch boliye ya chip tap karein');
+        } else {
+          setLiveKickerText(`Clarifying Product · ${amb.rawAlias}`);
+          setLiveCaptionHtml(
+            `“<span class="entity-bold">${c1.name} (${formatINR(c1.rate)})</span> or <span class="entity-bold">${c2.name} (${formatINR(c2.rate)})</span>?”`
+          );
+          setLiveTimerHint('Speaking question… choose variant or speak 14 / 16');
+        }
 
         const variantChips = amb.candidates.map((cand) => ({
           label: cand.name,
@@ -566,37 +611,50 @@ const MainApp: React.FC = () => {
         }));
         setCustomChips(variantChips);
 
-        soundEngine.speakPrompt(`${c1.name} or ${c2.name}?`, () => {
-          startListenRing(5, '#38BDF8', () => {
-            parkInReview(`Product clarification timeout · ${amb.rawAlias}`, text);
-          });
+        const promptVoice =
+          lang === 'hi'
+            ? `${c1.name.includes('Patta') ? '14-inch ya 16-inch patta?' : `${c1.name} ya ${c2.name}?`}`
+            : `${c1.name} or ${c2.name}?`;
 
-          speechHandler.startListening((ans) => {
-            const low = ans.toLowerCase();
-            if (
-              low.includes('14') ||
-              low.includes('first') ||
-              low.includes('1') ||
-              low.includes(c1.name.toLowerCase()) ||
-              low.includes('std')
-            ) {
-              stopListenRing();
-              speechHandler.stopListening();
-              resolveAmbiguousProduct(c1, amb.quantity, targetParty, parsed, text);
-            } else if (
-              low.includes('16') ||
-              low.includes('second') ||
-              low.includes('2') ||
-              low.includes(c2.name.toLowerCase()) ||
-              low.includes('heavy') ||
-              low.includes('hd')
-            ) {
-              stopListenRing();
-              speechHandler.stopListening();
-              resolveAmbiguousProduct(c2, amb.quantity, targetParty, parsed, text);
-            }
-          });
-        });
+        soundEngine.speakPrompt(
+          promptVoice,
+          () => {
+            startListenRing(5, '#38BDF8', () => {
+              parkInReview(`Product clarification timeout · ${amb.rawAlias}`, text);
+            });
+
+            speechHandler.startListening((ans) => {
+              const low = ans.toLowerCase();
+              if (
+                low.includes('14') ||
+                low.includes('first') ||
+                low.includes('1') ||
+                low.includes('chaudah') ||
+                low.includes('चौदह') ||
+                low.includes(c1.name.toLowerCase()) ||
+                low.includes('std')
+              ) {
+                stopListenRing();
+                speechHandler.stopListening();
+                resolveAmbiguousProduct(c1, amb.quantity, targetParty, parsed, text);
+              } else if (
+                low.includes('16') ||
+                low.includes('second') ||
+                low.includes('2') ||
+                low.includes('solah') ||
+                low.includes('सोलह') ||
+                low.includes(c2.name.toLowerCase()) ||
+                low.includes('heavy') ||
+                low.includes('hd')
+              ) {
+                stopListenRing();
+                speechHandler.stopListening();
+                resolveAmbiguousProduct(c2, amb.quantity, targetParty, parsed, text);
+              }
+            });
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
+        );
         return;
       }
 
@@ -642,12 +700,24 @@ const MainApp: React.FC = () => {
         // If the speech recognized a customer/party (e.g. "Ramu ka" or "Chintu") but no items yet:
         const rawQuery = (parsed.customerQuery || '').trim();
         if (rawQuery && rawQuery.toLowerCase() !== 'counter customer') {
-          setLiveKickerText(`Customer: ${rawQuery} · Speak item or amount`);
-          setLiveCaptionHtml(`“${rawQuery} — what did they take? (e.g. 2 Bosch filter or ₹500 cash)”`);
-          setLiveTimerHint('Mic open · Speak items now or tap a sample test chip');
-          soundEngine.speakPrompt(`What did ${rawQuery} take?`, () => {
-            startLiveVoiceSession();
-          });
+          const lang = detectSpokenLanguage(cleanWords);
+          if (lang === 'hi') {
+            setLiveKickerText(`Customer: ${rawQuery} · Item ya amount boliye`);
+            setLiveCaptionHtml(`“${rawQuery} — kya liya? (jaise 2 Bosch filter ya ₹500 cash)”`);
+            setLiveTimerHint('Mic open · Item boliye ya quick chip tap karein');
+          } else {
+            setLiveKickerText(`Customer: ${rawQuery} · Speak item or amount`);
+            setLiveCaptionHtml(`“${rawQuery} — what did they take? (e.g. 2 Bosch filter or ₹500 cash)”`);
+            setLiveTimerHint('Mic open · Speak items now or tap a sample test chip');
+          }
+          const promptVoice = lang === 'hi' ? `${rawQuery} ne kya liya?` : `What did ${rawQuery} take?`;
+          soundEngine.speakPrompt(
+            promptVoice,
+            () => {
+              startLiveVoiceSession();
+            },
+            lang === 'hi' ? 'hi-IN' : 'en-IN'
+          );
           return;
         }
 
@@ -666,6 +736,139 @@ const MainApp: React.FC = () => {
 
       // Party matching & disambiguation
       const rawQuery = (parsed.customerQuery || '').trim();
+      const explicitlySaidCounter =
+        cleanWords.toLowerCase().includes('counter customer') ||
+        cleanWords.toLowerCase().includes('walk-in') ||
+        cleanWords.toLowerCase().includes('walk in') ||
+        cleanWords.toLowerCase().includes('cash counter');
+
+      const isCustomerMissing = !rawQuery && !explicitlySaidCounter;
+
+      // If customer is missing (e.g. "2 patte leke gaya", "jay pata leke gaya"), prompt: "Customer kaun hai?"
+      if (isCustomerMissing) {
+        const lang = detectSpokenLanguage(cleanWords);
+        pendingContextRef.current = { parsed, rawText: text };
+        setLiveStep('disambiguate');
+        orbsRef.current.hero?.setMode('cool', 0.65);
+
+        if (lang === 'hi') {
+          setLiveKickerText('Clarifying Customer · Kiske khate me likhna hai?');
+          setLiveCaptionHtml(
+            '“<span class="entity-bold">Customer kaun hai?</span> (Suresh, Ramesh, Chintu, ya Cash Walk-in)”'
+          );
+          setLiveTimerHint('Customer ka naam boliye ya chip tap karein…');
+        } else {
+          setLiveKickerText('Clarifying Customer · Name not specified');
+          setLiveCaptionHtml(
+            '“<span class="entity-bold">Who is the customer?</span> (Suresh, Ramesh, Chintu, or Walk-in Cash)”'
+          );
+          setLiveTimerHint('Speaking question… choose customer or speak name');
+        }
+
+        const partyChips = [
+          ...appState.parties.slice(0, 5).map((p) => {
+            const overdue = p.overdue ?? (p.overdueDays >= 15 ? p.balance : 0);
+            return {
+              label: p.name,
+              meta: overdue > 0 ? `${formatINR(overdue)} overdue` : '₹0 due',
+              metaTone: (overdue > 0 ? 'amber' : 'emerald') as 'amber' | 'emerald',
+              onClick: () => {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                parsed.customerQuery = p.name;
+                handlePartyAndProductResolution(p, parsed, text);
+              },
+            };
+          }),
+          {
+            label: 'Cash / Walk-in Customer',
+            meta: 'Cash Sale',
+            metaTone: 'emerald' as const,
+            onClick: () => {
+              stopListenRing();
+              speechHandler.stopListening();
+              setCustomChips(null);
+              parsed.customerQuery = 'Counter Customer';
+              const walkInParty: PartyAccount = {
+                id: 'counter-customer',
+                name: 'Counter Customer',
+                balance: 0,
+                overdue: 0,
+                limit: 15000,
+                overdueDays: 0,
+              };
+              handlePartyAndProductResolution(walkInParty, parsed, text);
+            },
+          },
+        ];
+        setCustomChips(partyChips);
+
+        const promptVoice = lang === 'hi' ? 'Customer kaun hai?' : 'Who is the customer?';
+        soundEngine.speakPrompt(
+          promptVoice,
+          () => {
+            startListenRing(6, '#38BDF8', () => {
+              parkInReview('Customer clarification timeout · Parked in review', text);
+            });
+
+            speechHandler.startListening((ans) => {
+              const low = ans.toLowerCase();
+              const matched = appState.parties.find((p) => {
+                const pLow = p.name.toLowerCase();
+                const parts = pLow.split(' ');
+                return low.includes(pLow) || parts.some((prt) => prt.length >= 3 && low.includes(prt));
+              });
+
+              if (matched) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                parsed.customerQuery = matched.name;
+                handlePartyAndProductResolution(matched, parsed, text);
+              } else if (
+                low.includes('cash') ||
+                low.includes('counter') ||
+                low.includes('walk in') ||
+                low.includes('walk-in') ||
+                low.includes('rokad')
+              ) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                parsed.customerQuery = 'Counter Customer';
+                const walkInParty: PartyAccount = {
+                  id: 'counter-customer',
+                  name: 'Counter Customer',
+                  balance: 0,
+                  overdue: 0,
+                  limit: 15000,
+                  overdueDays: 0,
+                };
+                handlePartyAndProductResolution(walkInParty, parsed, text);
+              } else if (low.trim().length >= 3) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                const cleanName = low.charAt(0).toUpperCase() + low.slice(1);
+                parsed.customerQuery = cleanName;
+                const newParty: PartyAccount = {
+                  id: 'jit-' + cleanName.toLowerCase().replace(/[^a-z0-9]/g, '-') + '-' + Date.now(),
+                  name: cleanName,
+                  balance: 0,
+                  overdue: 0,
+                  limit: 15000,
+                  overdueDays: 0,
+                };
+                handlePartyAndProductResolution(newParty, parsed, text);
+              }
+            });
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
+        );
+        return;
+      }
+
       const qLower = rawQuery.toLowerCase();
       let matchingParties: PartyAccount[] = [];
 
@@ -689,8 +892,15 @@ const MainApp: React.FC = () => {
         pendingContextRef.current = { parsed, rawText: text };
         setLiveStep('disambiguate');
         orbsRef.current.hero?.setMode('cool', 0.55);
-        setLiveKickerText(`Clarifying Party · ${matchingParties.length} Matches Found`);
-        setLiveCaptionHtml(`“${matchingParties.map((p) => p.name).join(' or ')}?”`);
+        const lang = detectSpokenLanguage(text);
+
+        if (lang === 'hi') {
+          setLiveKickerText(`Clarifying Party · Kaunsa ${rawQuery}?`);
+          setLiveCaptionHtml(`“${matchingParties.map((p) => p.name).join(' ya ')}?”`);
+        } else {
+          setLiveKickerText(`Clarifying Party · ${matchingParties.length} Matches Found`);
+          setLiveCaptionHtml(`“${matchingParties.map((p) => p.name).join(' or ')}?”`);
+        }
         setLiveMathStripHtml(null);
         setLiveTimerHint('Speaking prompt… mic opens automatically');
 
@@ -710,45 +920,54 @@ const MainApp: React.FC = () => {
         });
         setCustomChips(partyChips);
 
-        soundEngine.speakPrompt(`${matchingParties[0].name} or ${matchingParties[1].name}?`, () => {
-          startListenRing(5, '#38BDF8', () => {
-            parkInReview('Disambiguation timeout · Parked in review', text);
-          });
+        const promptVoice =
+          lang === 'hi'
+            ? `${matchingParties[0].name} ya ${matchingParties[1].name}?`
+            : `${matchingParties[0].name} or ${matchingParties[1].name}?`;
 
-          // Auto-reopen mic to listen for matching party names
-          speechHandler.startListening((cand) => {
-            const low = cand.toLowerCase();
-            const p0Name = matchingParties[0].name.toLowerCase();
-            const p1Name = matchingParties[1].name.toLowerCase();
-            const p0Parts = p0Name.split(' ');
-            const p1Parts = p1Name.split(' ');
+        soundEngine.speakPrompt(
+          promptVoice,
+          () => {
+            startListenRing(5, '#38BDF8', () => {
+              parkInReview('Disambiguation timeout · Parked in review', text);
+            });
 
-            if (
-              low.includes(p0Name) ||
-              p0Parts.some((part) => part.length >= 3 && low.includes(part)) ||
-              low.includes('first') ||
-              low.includes('pehla') ||
-              low.includes('1')
-            ) {
-              stopListenRing();
-              speechHandler.stopListening();
-              setCustomChips(null);
-              handlePartyAndProductResolution(matchingParties[0], parsed, text);
-            } else if (
-              low.includes(p1Name) ||
-              p1Parts.some((part) => part.length >= 3 && low.includes(part)) ||
-              low.includes('second') ||
-              low.includes('doosra') ||
-              low.includes('dusra') ||
-              low.includes('2')
-            ) {
-              stopListenRing();
-              speechHandler.stopListening();
-              setCustomChips(null);
-              handlePartyAndProductResolution(matchingParties[1], parsed, text);
-            }
-          });
-        });
+            // Auto-reopen mic to listen for matching party names
+            speechHandler.startListening((cand) => {
+              const low = cand.toLowerCase();
+              const p0Name = matchingParties[0].name.toLowerCase();
+              const p1Name = matchingParties[1].name.toLowerCase();
+              const p0Parts = p0Name.split(' ');
+              const p1Parts = p1Name.split(' ');
+
+              if (
+                low.includes(p0Name) ||
+                p0Parts.some((part) => part.length >= 3 && low.includes(part)) ||
+                low.includes('first') ||
+                low.includes('pehla') ||
+                low.includes('1')
+              ) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                handlePartyAndProductResolution(matchingParties[0], parsed, text);
+              } else if (
+                low.includes(p1Name) ||
+                p1Parts.some((part) => part.length >= 3 && low.includes(part)) ||
+                low.includes('second') ||
+                low.includes('doosra') ||
+                low.includes('dusra') ||
+                low.includes('2')
+              ) {
+                stopListenRing();
+                speechHandler.stopListening();
+                setCustomChips(null);
+                handlePartyAndProductResolution(matchingParties[1], parsed, text);
+              }
+            });
+          },
+          lang === 'hi' ? 'hi-IN' : 'en-IN'
+        );
         return;
       }
 

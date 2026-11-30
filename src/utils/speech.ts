@@ -879,8 +879,8 @@ export class SpeechHandler {
     }
   }
 
-  // Spoken reply with Indian English preferred voices & safety buffer
-  public speak(text: string, onEnd?: () => void) {
+  // Spoken reply with Indian English / Hindi preferred voices & safety buffer
+  public speak(text: string, onEnd?: () => void, lang?: 'hi-IN' | 'en-IN') {
     if (!this.synth) {
       if (onEnd) setTimeout(onEnd, 500);
       return;
@@ -890,20 +890,46 @@ export class SpeechHandler {
     this.isSpeaking = true;
 
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.05;
+    const isHindi =
+      lang === 'hi-IN' ||
+      /[\u0900-\u097F]|kaun|kisko|kya|baki|hai|purana|udhaar|karein|boliye|kiska|patta|liye|liya/i.test(text);
+    utterance.lang = isHindi ? 'hi-IN' : (lang || 'en-IN');
+    utterance.rate = 1.02;
     utterance.pitch = 1.0;
 
     const voices = this.synth.getVoices();
-    const indianVoice = voices.find(
-      (v) =>
-        v.lang === 'en-IN' ||
-        v.name.includes('India') ||
-        v.name.includes('Rishi') ||
-        v.name.includes('Veena') ||
-        v.lang === 'hi-IN'
-    );
-    if (indianVoice) {
-      utterance.voice = indianVoice;
+    if (isHindi) {
+      const hiVoice = voices.find(
+        (v) =>
+          v.lang.includes('hi') ||
+          v.name.includes('Hindi') ||
+          v.name.includes('Hemant') ||
+          v.name.includes('Kalpana') ||
+          v.name.includes('Swara')
+      );
+      if (hiVoice) {
+        utterance.voice = hiVoice;
+      } else {
+        const indianVoice = voices.find(
+          (v) =>
+            v.lang === 'en-IN' ||
+            v.name.includes('India') ||
+            v.name.includes('Rishi') ||
+            v.name.includes('Veena')
+        );
+        if (indianVoice) utterance.voice = indianVoice;
+      }
+    } else {
+      const indianVoice = voices.find(
+        (v) =>
+          v.lang === 'en-IN' ||
+          v.name.includes('India') ||
+          v.name.includes('Rishi') ||
+          v.name.includes('Veena')
+      );
+      if (indianVoice) {
+        utterance.voice = indianVoice;
+      }
     }
 
     let hasEnded = false;

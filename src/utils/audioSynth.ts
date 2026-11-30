@@ -127,7 +127,7 @@ class AudioEngine {
     } catch (_) {}
   }
 
-  public speakPrompt(text: string, onDone?: () => void) {
+  public speakPrompt(text: string, onDone?: () => void, lang?: 'hi-IN' | 'en-IN') {
     if (!this.audioEnabled || typeof window === 'undefined' || !('speechSynthesis' in window)) {
       if (onDone) setTimeout(onDone, 350);
       return;
@@ -135,8 +135,48 @@ class AudioEngine {
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = 'en-IN';
-      u.rate = 1.04;
+      const isHindi =
+        lang === 'hi-IN' ||
+        /[\u0900-\u097F]|kaun|kisko|kya|baki|hai|purana|udhaar|karein|boliye|kiska|patta|liye|liya/i.test(text);
+      u.lang = isHindi ? 'hi-IN' : (lang || 'en-IN');
+      u.rate = 1.02;
+
+      // Select best voice (Hindi or Indian English)
+      const voices = window.speechSynthesis.getVoices();
+      if (voices && voices.length > 0) {
+        if (isHindi) {
+          const hiVoice = voices.find(
+            (v) =>
+              v.lang.includes('hi') ||
+              v.name.includes('Hindi') ||
+              v.name.includes('Hemant') ||
+              v.name.includes('Kalpana') ||
+              v.name.includes('Swara')
+          );
+          if (hiVoice) {
+            u.voice = hiVoice;
+          } else {
+            const inVoice = voices.find(
+              (v) =>
+                v.lang === 'en-IN' ||
+                v.name.includes('India') ||
+                v.name.includes('Rishi') ||
+                v.name.includes('Veena')
+            );
+            if (inVoice) u.voice = inVoice;
+          }
+        } else {
+          const inVoice = voices.find(
+            (v) =>
+              v.lang === 'en-IN' ||
+              v.name.includes('India') ||
+              v.name.includes('Rishi') ||
+              v.name.includes('Veena')
+          );
+          if (inVoice) u.voice = inVoice;
+        }
+      }
+
       let doneCalled = false;
       const finish = () => {
         if (doneCalled) return;
@@ -146,7 +186,7 @@ class AudioEngine {
       u.onend = () => setTimeout(finish, 120);
       u.onerror = finish;
       window.speechSynthesis.speak(u);
-      setTimeout(finish, 3200);
+      setTimeout(finish, 3500);
     } catch (_) {
       if (onDone) onDone();
     }

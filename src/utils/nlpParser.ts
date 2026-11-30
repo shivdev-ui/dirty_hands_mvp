@@ -111,6 +111,64 @@ export function parseHindiOrDigit(token: string): number | null {
   return isNaN(n) ? null : n;
 }
 
+// Detect whether the user spoke in Hindi/Hinglish or English
+export function detectSpokenLanguage(text: string): 'hi' | 'en' {
+  if (!text) return 'hi';
+  const lower = text.toLowerCase();
+
+  // 1. Devanagari script characters -> Hindi
+  if (/[\u0900-\u097F]/.test(text)) {
+    return 'hi';
+  }
+
+  // 2. Hindi / Hinglish vocabulary and grammatical postpositions
+  const hindiTokens = new Set([
+    'ne', 'ko', 'se', 'ka', 'ki', 'ke', 'aur', 'ya', 'leke', 'lekar', 'gaya', 'gaye',
+    'gayi', 'diya', 'diye', 'liya', 'liye', 'wapas', 'patta', 'patte', 'pata', 'kamani',
+    'udhaar', 'udhar', 'khata', 'baki', 'baaki', 'jama', 'rokad', 'rupaye', 'bhai',
+    'karo', 'kar', 'do', 'de', 'ek', 'teen', 'chaar', 'paanch', 'nahi', 'kisko',
+    'kaun', 'kiska', 'likh', 'likho', 'aaya', 'apne', 'arre', 'kasto', 'hai', 'kya'
+  ]);
+
+  const words = lower.split(/\s+/).map((w) => w.replace(/[.,?!;:'"“”]/g, ''));
+  const hasHindiWord = words.some((w) => hindiTokens.has(w));
+  if (hasHindiWord) {
+    return 'hi';
+  }
+
+  // 3. Check for English counter keywords
+  const englishKeywords = new Set([
+    'who', 'what', 'take', 'took', 'given', 'gave', 'paid', 'cash', 'credit',
+    'customer', 'return', 'returned', 'filter', 'spring', 'belt', 'engine', 'oil',
+    'sold', 'buy', 'bought', 'swap', 'replace', 'for', 'with', 'and', 'or', 'yes', 'no'
+  ]);
+  const englishMatches = words.filter((w) => englishKeywords.has(w)).length;
+  if (englishMatches >= 2) {
+    return 'en';
+  }
+
+  return 'hi';
+}
+
+// Helper to check if a word is an auto-parts item, brand, or number (not a human name)
+export function isItemOrNumberWord(str: string): boolean {
+  if (!str) return false;
+  const words = str.toLowerCase().trim().split(/\s+/);
+  const itemKeywords = [
+    'patta', 'patte', 'pata', 'kamani', 'filter', 'filters', 'belt', 'oil',
+    'dibbi', 'clutch', 'plate', 'bearing', 'brake', 'liner', 'pad', 'spring',
+    'leaf', 'mobil', 'engine', 'jai', 'jay', 'bosch', 'boss', 'bosh', 'dayco',
+    'daiko', 'castrol', 'kasto', 'tata', 'skf', 'crb', 'valvoline', 'purolator',
+    'पत्ता', 'पत्ते', 'कमानी', 'फ़िल्टर', 'फिल्टर', 'बेल्ट', 'ऑयल', 'डिब्बी'
+  ];
+  const numberTokens = [
+    'ek', 'do', 'teen', 'chaar', 'paanch', 'chhe', 'saat', 'aath', 'nau', 'das',
+    '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '14', '16', '14-inch', '16-inch',
+    'aadha', 'half', 'एक', 'दो', 'तीन', 'चार', 'पाँच', 'पांच', '१', '२', '३', '४', '५'
+  ];
+  return words.some((w) => itemKeywords.includes(w) || numberTokens.includes(w) || /\d/.test(w));
+}
+
 // Master parsing function: Attempts Groq API (llama-3.3-70b-versatile) first, falls back to smart local Hinglish engine
 export async function extractStructuredCommand(
   rawTranscript: string,
@@ -120,20 +178,117 @@ export async function extractStructuredCommand(
   const clean = rawTranscript.trim();
   const apiKey = getGroqApiKey();
 
+  let parsed: StrictParsedCommand | null = null;
   // If Groq API key is present, use LLaMA 3.3 70B as the default primary brain
   if (apiKey) {
     try {
-      const groqResult = await callGroqLlama(clean, apiKey, stockInventory, existingParties);
-      if (groqResult) {
-        return groqResult;
-      }
+      parsed = await callGroqLlama(clean, apiKey, stockInventory, existingParties);
     } catch (err) {
       console.warn('Groq API call error or timeout, running upgraded Local Hinglish Fallback:', err);
     }
   }
 
-  // Upgraded Smart Local Hinglish Fallback
-  return parseSmartLocalHinglish(clean, stockInventory, existingParties);
+  if (!parsed) {
+    parsed = parseSmartLocalHinglish(clean, stockInventory, existingParties);
+  }
+
+  const lower = clean.toLowerCase();
+
+  // 1. Customer Verification:
+  // If user did not explicitly state "counter customer" or "walk in", and customer is missing or an item word:
+  const explicitlySaidCounter =
+    lower.includes('counter customer') ||
+    lower.includes('walk-in') ||
+    lower.includes('walk in') ||
+    lower.includes('cash counter') ||
+    clean.includes('काउंटर');
+
+  if (!explicitlySaidCounter) {
+    const cq = (parsed.customerQuery || '').trim().toLowerCase();
+    if (
+      !cq ||
+      cq === 'counter customer' ||
+      cq === 'walk-in' ||
+      cq === 'none' ||
+      cq === 'unknown' ||
+      isItemOrNumberWord(cq)
+    ) {
+      parsed.customerQuery = '';
+    }
+  }
+
+  // 2. Generic Patta / Leaf Spring Disambiguation:
+  // If the user said "patta" / "pata" / "patte" / "kamani" WITHOUT specifying 14 or 16,
+  // DO NOT arbitrarily pick 14" or 16"! Trigger product disambiguation!
+  const hasPattaWord =
+    lower.includes('patta') ||
+    lower.includes('patte') ||
+    lower.includes('pata') ||
+    lower.includes('kamani') ||
+    clean.includes('पत्ता') ||
+    clean.includes('पत्ते') ||
+    clean.includes('कमानी');
+
+  const hasExplicit14 =
+    lower.includes('14-inch') ||
+    lower.includes('14 inch') ||
+    lower.includes('14"') ||
+    clean.includes('14 इंच') ||
+    clean.includes('१४ इंच') ||
+    /\b14\b/.test(lower) ||
+    lower.includes('chaudah') ||
+    clean.includes('चौदह');
+
+  const hasExplicit16 =
+    lower.includes('16-inch') ||
+    lower.includes('16 inch') ||
+    lower.includes('16"') ||
+    clean.includes('16 इंच') ||
+    clean.includes('१६ इंच') ||
+    /\b16\b/.test(lower) ||
+    lower.includes('solah') ||
+    clean.includes('सोलह');
+
+  if (hasPattaWord && !hasExplicit14 && !hasExplicit16) {
+    let qty = 1;
+    // Check if sales already had a patta item (from Groq or local parser)
+    const pattaIdx = parsed.sales.findIndex(
+      (s) =>
+        s.resolvedSku === 'jai-14' ||
+        s.resolvedSku === 'jai-16' ||
+        s.rawAlias.toLowerCase().includes('patta') ||
+        s.rawAlias.toLowerCase().includes('pata') ||
+        s.rawAlias.toLowerCase().includes('kamani')
+    );
+    if (pattaIdx !== -1) {
+      qty = parsed.sales[pattaIdx].resolvedQuantity || 1;
+      parsed.sales.splice(pattaIdx, 1); // Remove the arbitrarily resolved item
+    } else {
+      const match = clean.match(
+        /(?:(?:(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच)\s+)?(?:jai|jay|जेएआई)?\s*(?:patta|patte|pata|kamani|पत्ता|पत्ते|कमानी)(?:\s+(\d+|[0-9\u0966-\u096F]+|ek|do|teen|chaar|paanch|one|two|three|four|five|एक|दो|तीन|चार|पाँच|पांच))?)/iu
+      );
+      if (match) {
+        const qBefore = match[1] ? parseHindiOrDigit(match[1]) : null;
+        const qAfter = match[2] ? parseHindiOrDigit(match[2]) : null;
+        qty = qAfter || qBefore || 1;
+      }
+    }
+
+    const cand = stockInventory.filter((i) => i.id === 'jai-14' || i.id === 'jai-16');
+    parsed.ambiguousItem = {
+      rawAlias: 'JAI Patta',
+      quantity: qty,
+      candidates:
+        cand.length === 2
+          ? cand
+          : [
+              { id: 'jai-14', code: 'JAI-LS-14', name: '14-inch JAI Patta', hi: '१४ इंच कमानी', rate: 1800, stock: 8, max: 15, category: 'Leaf Springs' },
+              { id: 'jai-16', code: 'JAI-LS-16', name: '16-inch JAI Patta', hi: '१६ इंच कमानी', rate: 2200, stock: 6, max: 12, category: 'Leaf Springs' },
+            ],
+    };
+  }
+
+  return parsed;
 }
 
 // Call Groq LLaMA-3.3-70b-versatile with strict structured JSON output
@@ -359,16 +514,17 @@ export function parseSmartLocalHinglish(
     customerQuery = 'Ramu';
   }
 
-  // Extract from Hinglish/Hindi construct: "[CleanName] ne" / "[CleanName] ko" / "[CleanName] ने" / "[CleanName] को" / "[CleanName] लेके गया"
-  // E.g. "Chintu ने Bosch oil के दो filter लेके गया" -> "Chintu"
+  // Extract from Hinglish/Hindi construct: "[CleanName] ne" / "[CleanName] ko" / "[CleanName] ka" / "[CleanName] ने"
+  // E.g. "Chintu ने Bosch oil ke do filter liye" -> "Chintu"
+  // NEVER treat verbs on items ("leke", "lekar", "gaya", "diya") as party postpositions!
   if (!customerQuery) {
-    const partyPattern = /^([A-Za-z\u0900-\u097F\s]+?)\s+(?:ne|ko|aaya|lekar|leke|se|bhaiya|ji|ka|ki|ke|ने|को|आया|लेकर|लेके|गया|से|भैया|जी|का|की|के)\b/iu;
+    const partyPattern = /^([A-Za-z\u0900-\u097F\s]+?)\s+(?:ne|ko|ka|ki|ke|bhaiya|ji|saab|sahab|ने|को|का|की|के|जी|भैया|साहब)\b/iu;
     const pMatch = stripped.match(partyPattern);
     if (pMatch && pMatch[1]) {
       const candidate = stripConversationalOpeners(pMatch[1].trim());
       const cLow = candidate.toLowerCase();
       const stopWords = ['arre', 'bhai', 'he', 'unhone', 'customer', 'ek', 'do', 'add', 'swap', 'return'];
-      if (candidate && !stopWords.includes(cLow) && candidate.length >= 2) {
+      if (candidate && !stopWords.includes(cLow) && !isItemOrNumberWord(candidate) && candidate.length >= 2) {
         customerQuery = candidate.charAt(0).toUpperCase() + candidate.slice(1);
         justInTimeParty = { name: customerQuery, isNew: true };
       }
@@ -383,10 +539,11 @@ export function parseSmartLocalHinglish(
       const wLow = w.toLowerCase();
       const stopWords = [
         'arre', 'bhai', 'suno', 'ek', 'do', 'teen', 'chaar', 'paanch', 'one', 'two',
-        'swap', 'return', 'add', 'aur', 'wapas', 'bosch', 'boss', 'bosh', 'jai', 'dayco',
-        'castrol', 'tata', 'skf', 'एक', 'दो', 'तीन', 'चार', 'पाँच'
+        'swap', 'return', 'add', 'aur', 'wapas', 'bosch', 'boss', 'bosh', 'jai', 'jay', 'dayco',
+        'castrol', 'tata', 'skf', 'patta', 'patte', 'pata', 'kamani', 'filter', 'dibbi',
+        'एक', 'दो', 'तीन', 'चार', 'पाँच'
       ];
-      if (!stopWords.includes(wLow) && w.length >= 2) {
+      if (!stopWords.includes(wLow) && !isItemOrNumberWord(w) && w.length >= 2) {
         customerQuery = w.charAt(0).toUpperCase() + w.slice(1);
         justInTimeParty = { name: customerQuery, isNew: true };
       }
@@ -745,7 +902,7 @@ export function parseSmartLocalHinglish(
   return {
     rawTranscript: clean,
     cleanedTranscript: stripped,
-    customerQuery: customerQuery || 'Counter Customer',
+    customerQuery: customerQuery || '',
     intents,
     returns,
     sales,
@@ -783,8 +940,8 @@ export function extractLiveEntities(text: string): LiveEntitiesPreview {
   else if (lower.includes('balaji')) preview.party = 'Balaji Transport';
   else if (lower.includes('kisan')) preview.party = 'Kisan Tractor';
   else {
-    const partyMatch = clean.match(/^([A-Za-z\u0900-\u097F]+)\s+(?:ne|ko|lekar|se|ने|को|लेके|लेकर)/i);
-    if (partyMatch && partyMatch[1] && !['arre', 'bhai', 'ek', 'do'].includes(partyMatch[1].toLowerCase())) {
+    const partyMatch = clean.match(/^([A-Za-z\u0900-\u097F]+)\s+(?:ne|ko|ka|ki|ke|ने|को|का|की|के)/i);
+    if (partyMatch && partyMatch[1] && !isItemOrNumberWord(partyMatch[1]) && !['arre', 'bhai', 'ek', 'do'].includes(partyMatch[1].toLowerCase())) {
       preview.party = partyMatch[1].charAt(0).toUpperCase() + partyMatch[1].slice(1);
     }
   }
@@ -794,7 +951,15 @@ export function extractLiveEntities(text: string): LiveEntitiesPreview {
     preview.items.push({ name: '14" JAI Patta', qty: 1, price: 1800 });
   } else if (lower.includes('16-inch') || lower.includes('16 inch') || clean.includes('16 इंच')) {
     preview.items.push({ name: '16" JAI Patta', qty: 1, price: 2200 });
-  } else if (lower.includes('patta') || lower.includes('kamani') || clean.includes('पत्ता') || clean.includes('कमानी')) {
+  } else if (
+    lower.includes('patta') ||
+    lower.includes('patte') ||
+    lower.includes('pata') ||
+    lower.includes('kamani') ||
+    clean.includes('पत्ता') ||
+    clean.includes('पत्ते') ||
+    clean.includes('कमानी')
+  ) {
     const pQty = lower.includes('2') || lower.includes('do') || clean.includes('दो') ? 2 : 1;
     preview.items.push({ name: 'JAI Patta (14" or 16"?)', qty: pQty, price: 1800 });
   }
